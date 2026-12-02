@@ -14,7 +14,7 @@ export const authedQuery = customQuery(query, {
   input: async (ctx, { sessionToken }) => {
     const found = await userFromSession(ctx, sessionToken);
     if (!found) fail("Your session has ended. Please sign in again.");
-    return { ctx: { viewer: makeViewer(found.user) }, args: {} };
+    return { ctx: { viewer: makeViewer(found.user), session: found.session }, args: {} };
   },
 });
 
@@ -23,6 +23,6 @@ export const authedMutation = customMutation(mutation, {
   input: async (ctx, { sessionToken }) => {
     const found = await userFromSession(ctx, sessionToken);
     if (!found) fail("Your session has ended. Please sign in again.");
-    return { ctx: { viewer: makeViewer(found.user) }, args: {} };
+    return { ctx: { viewer: makeViewer(found.user), session: found.session }, args: {} };
   },
 });

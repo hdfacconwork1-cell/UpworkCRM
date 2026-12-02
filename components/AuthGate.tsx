@@ -148,7 +148,7 @@ function SignIn() {
     setBusy(true);
     setError("");
     try {
-      const result = await signIn({ userId, pin: value });
+      const result = await signIn({ userId, pin: value, device: deviceLabel() });
       if (result.ok) setToken(result.token);
       else {
         setError(result.error);
@@ -331,3 +331,11 @@ function SetupOwner() {
   );
 }
 
+// Coarse "Chrome on macOS" label for the session list. No fingerprinting.
+function deviceLabel() {
+  if (typeof navigator === "undefined") return undefined;
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "unknown OS";
+  return `${browser} on ${os}`;
+}

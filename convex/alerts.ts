@@ -1,6 +1,6 @@
 import type { Doc } from "./_generated/dataModel";
 import { profileScope } from "./lib/core";
-import { canManageProjects, canSeeProject, contractPlan, DAY_MS, milestoneForecast, STALE_FORECAST_DAYS, utcDay } from "./lib/delivery";
+import { canManageProjects, canSeeProject, contractPlan, DAY_MS, loadTiming, milestoneForecast, utcDay } from "./lib/delivery";
 import { authedQuery } from "./lib/functions";
 import { projectedClearAt } from "./lib/ledger";
 
@@ -26,6 +26,7 @@ export const mine = authedQuery({
     const now = Date.now();
     const today = utcDay(now);
     const alerts: Alert[] = [];
+    const timing = await loadTiming(ctx);
 
     // Bidder queue: own leads.
     if (v.can("leads.write")) {
@@ -54,13 +55,13 @@ export const mine = authedQuery({
       if (manager) {
         const overdue = mineP.filter((p) => p.dueAt !== undefined && p.dueAt < today);
         const waiting = mineP.filter((p) => p.stage === "waiting_assets");
-        const stale = mineP.filter((p) => now - p.forecastUpdatedAt > STALE_FORECAST_DAYS * DAY_MS);
+        const stale = mineP.filter((p) => now - p.forecastUpdatedAt > timing.staleDays * DAY_MS);
         const beyond = mineP.filter((p) => p.revisionsIncluded !== undefined && p.revisionRound > p.revisionsIncluded);
         const blocked = mineP.filter((p) => p.blocker);
         if (overdue.length) alerts.push({ id: "pm-overdue", severity: "critical", area: "Delivery", title: `${overdue.length} project(s) past due`, detail: overdue.slice(0, 3).map((p) => p.title).join(", "), href: "/projects" });
         if (waiting.length) alerts.push({ id: "pm-assets", severity: "warning", area: "Delivery", title: `${waiting.length} project(s) waiting for client footage`, href: "/projects" });
         if (blocked.length) alerts.push({ id: "pm-blocked", severity: "warning", area: "Delivery", title: `${blocked.length} project(s) blocked`, detail: blocked.slice(0, 2).map((p) => p.blocker).join(" · "), href: "/projects" });
-        if (stale.length) alerts.push({ id: "pm-stale", severity: "info", area: "Delivery", title: `${stale.length} project forecast(s) not updated in ${STALE_FORECAST_DAYS} days`, href: "/projects" });
+        if (stale.length) alerts.push({ id: "pm-stale", severity: "info", area: "Delivery", title: `${stale.length} project forecast(s) not updated in ${timing.staleDays} days`, href: "/projects" });
         if (beyond.length) alerts.push({ id: "pm-revisions", severity: "info", area: "Delivery", title: `${beyond.length} project(s) beyond included revisions`, href: "/projects" });
         // Billing that can't move: at-risk milestones on contracts this PM looks after.
         if (canManageProjects(v) && v.can("clients.read")) {
@@ -70,7 +71,7 @@ export const mine = authedQuery({
             const k = await ctx.db.get(id);
             if (!k || k.status === "ended" || k.billing !== "fixed") continue;
             const plan = await contractPlan(ctx, k);
-            risky += plan.milestones.filter((m) => !m.cancelledAt && m.readiness !== "delivered" && milestoneForecast(m, now).reliability === "at_risk").length;
+            risky += plan.milestones.filter((m) => !m.cancelledAt && m.readiness !== "delivered" && milestoneForecast(m, now, timing).reliability === "at_risk").length;
           }
           if (risky) alerts.push({ id: "pm-billing", severity: "warning", area: "Delivery", title: `${risky} milestone(s) at risk — payment can't move`, href: "/clients" });
         }
@@ -98,7 +99,7 @@ export const mine = authedQuery({
       const events = (await ctx.db.query("financialEvents").withIndex("by_effective", (q) => q.gte("effectiveAt", now - 120 * DAY_MS)).collect()).filter((e) => ok(e.profileId));
       const expired = events.filter((e) => {
         if (e.kind !== "released" || e.reversesId || events.some((r) => r.reversesId === e._id)) return false;
-        if (projectedClearAt(e.effectiveAt) >= today) return false;
+        if (projectedClearAt(e.effectiveAt, timing) >= today) return false;
         const used = events.filter((x) => x.relatedEventId === e._id).reduce((s, x) => s + (x.fromStage === "pending" ? x.amountCents : x.toStage === "pending" ? -x.amountCents : 0), 0);
         return e.amountCents - used > 0;
       });
@@ -118,6 +119,25 @@ export const mine = authedQuery({
       if (noPin.length) alerts.push({ id: "adm-nopin", severity: "info", area: "Admin", title: `${noPin.length} active user(s) can't sign in yet (no PIN)`, href: "/team" });
       const expiring = (await ctx.db.query("profileAssignments").collect()).filter((a) => a.kind === "backup" && a.endAt && a.endAt > now && a.endAt < now + 3 * DAY_MS);
       if (expiring.length) alerts.push({ id: "adm-backup", severity: "info", area: "Admin", title: `${expiring.length} temporary profile assignment(s) end within 3 days`, href: "/profiles" });
+    }
+
+    // Possible RBAC probing: refused actions in the last 24 hours.
+    if (v.can("audit.read") && (v.can("team.manage") || v.hasRole("owner"))) {
+      const denied = await ctx.db
+        .query("auditEvents")
+        .withIndex("by_action", (q) => q.eq("action", "security.denied").gte("at", now - DAY_MS))
+        .collect();
+      if (denied.length) {
+        const who = [...new Set(denied.map((e) => e.actorName))];
+        alerts.push({
+          id: "adm-denied",
+          severity: denied.length >= 5 ? "critical" : "warning",
+          area: "Admin",
+          title: `${denied.length} refused action(s) in the last 24h`,
+          detail: who.slice(0, 3).join(", "),
+          href: "/audit?action=security.denied",
+        });
+      }
     }
 
     const rank = { critical: 0, warning: 1, info: 2 };

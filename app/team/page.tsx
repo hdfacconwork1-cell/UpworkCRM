@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, Pencil, Plus, Sparkles } from "lucide-react";
+import { KeyRound, LogOut, Pencil, Plus, ShieldCheck, Sparkles } from "lucide-react";
 import { useState } from "react";
 import {
   Avatar,
@@ -54,6 +54,7 @@ export default function TeamPage() {
 
   const [editing, setEditing] = useState<TeamRow | "new" | null>(null);
   const [pinFor, setPinFor] = useState<TeamRow | null>(null);
+  const [accessFor, setAccessFor] = useState<TeamRow | null>(null);
   const [seedError, setSeedError] = useState("");
 
   const count = (pred: (u: TeamRow) => boolean) => users?.filter(pred).length ?? 0;
@@ -178,6 +179,9 @@ export default function TeamPage() {
                   {manage && (
                     <td>
                       <div className="flex justify-end gap-1.5">
+                        <Button size="sm" onClick={() => setAccessFor(u)}>
+                          <ShieldCheck size={13} /> Access
+                        </Button>
                         <Button size="sm" onClick={() => setPinFor(u)}>
                           <KeyRound size={13} /> {u.hasPin ? "Reset PIN" : "Set PIN"}
                         </Button>
@@ -202,6 +206,7 @@ export default function TeamPage() {
         />
       )}
       {pinFor && <PinModal user={pinFor} onClose={() => setPinFor(null)} />}
+      {accessFor && <AccessModal user={accessFor} onClose={() => setAccessFor(null)} />}
     </>
   );
 }
@@ -319,6 +324,90 @@ function UserFormModal({
         </Field>
       )}
       <ErrorText>{error}</ErrorText>
+    </Modal>
+  );
+}
+
+// Access audit for one user: sessions, sign-in history and refused actions.
+function AccessModal({ user, onClose }: { user: TeamRow; onClose: () => void }) {
+  const data = useApiQuery(api.security.userAccess, { userId: user._id });
+  const revoke = useApiMutation(api.security.revokeUserSessions);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  return (
+    <Modal open title={`Access audit · ${user.name}`} onClose={onClose} width="max-w-2xl">
+      {!data ? (
+        <Loading />
+      ) : (
+        <div className="space-y-4 text-sm">
+          <div className="grid grid-cols-3 gap-3">
+            <Stat label="Last sign-in" value={<span className="text-sm">{formatDateTime(data.lastLoginAt)}</span>} />
+            <Stat label="Active sessions" value={data.activeSessions.length} />
+            <Stat label="Wrong PINs now" value={data.failedPinAttempts} hint={data.lockedUntil ? `Locked until ${formatDateTime(data.lockedUntil)}` : undefined} />
+          </div>
+          {data.activeSessions.length > 0 && (
+            <div>
+              <div className="mb-1 font-semibold text-slate-700">Active sessions</div>
+              <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {data.activeSessions.map((s) => (
+                  <li key={s._id} className="flex justify-between px-3 py-2">
+                    <span>{s.device ?? "Unknown device"}</span>
+                    <span className="text-xs text-slate-500">
+                      since {formatDateTime(s.startedAt)} · ends {formatDateTime(s.expiresAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2 flex items-center gap-3">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setError("");
+                    revoke({ userId: user._id })
+                      .then((n) => setNote(`Ended ${n} session(s).`))
+                      .catch((e) => setError(errorMessage(e)));
+                  }}
+                >
+                  <LogOut size={13} /> End all sessions
+                </Button>
+                {note && <span className="text-xs text-brand-700">{note}</span>}
+                <ErrorText>{error}</ErrorText>
+              </div>
+            </div>
+          )}
+          <div>
+            <div className="mb-1 font-semibold text-slate-700">Sign-in history</div>
+            {data.history.length === 0 ? (
+              <p className="text-slate-500">No sign-in activity yet.</p>
+            ) : (
+              <ul className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+                {data.history.map((h) => (
+                  <li key={h._id} className="flex justify-between gap-3 px-3 py-1.5">
+                    <span className={h.action === "auth.failed_pin" || h.action === "auth.locked" ? "text-red-700" : "text-slate-700"}>{h.summary}</span>
+                    <span className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(h.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <div className="mb-1 font-semibold text-slate-700">Refused actions (30 days)</div>
+            {data.denied.length === 0 ? (
+              <p className="text-slate-500">None.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-lg border border-red-100">
+                {data.denied.map((d) => (
+                  <li key={d._id} className="flex justify-between px-3 py-1.5">
+                    <span className="font-mono text-xs text-red-700">{d.where}</span>
+                    <span className="text-xs text-slate-500">{formatDateTime(d.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

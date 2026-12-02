@@ -21,12 +21,13 @@ import { capabilitiesFor } from "./lib/permissions";
 const MAX_ATTEMPTS = 5;
 const LOCK_MS = 15 * 60 * 1000;
 
-async function createSession(ctx: MutationCtx, userId: Id<"users">) {
+async function createSession(ctx: MutationCtx, userId: Id<"users">, device?: string) {
   const token = randomHex(32);
   await ctx.db.insert("sessions", {
     userId,
     tokenHash: await sha256(token),
     expiresAt: Date.now() + SESSION_TTL_MS,
+    device: device?.trim().slice(0, 60) || undefined,
   });
   return token;
 }
@@ -92,8 +93,8 @@ export const setupOwner = mutation({
 // Returns a result object instead of throwing on a wrong PIN, so the failed
 // attempt counter is saved (a thrown error would roll the mutation back).
 export const signIn = mutation({
-  args: { userId: v.id("users"), pin: v.string() },
-  handler: async (ctx, { userId, pin }) => {
+  args: { userId: v.id("users"), pin: v.string(), device: v.optional(v.string()) },
+  handler: async (ctx, { userId, pin, device }) => {
     const user = await ctx.db.get(userId);
     if (!user || user.status !== "active" || !user.pinHash || !user.pinSalt) {
       return { ok: false as const, error: "This user can't sign in." };
@@ -132,7 +133,7 @@ export const signIn = mutation({
       };
     }
 
-    const token = await createSession(ctx, userId);
+    const token = await createSession(ctx, userId, device);
     await ctx.db.patch(userId, {
       failedPinAttempts: 0,
       lockedUntil: undefined,
@@ -143,7 +144,7 @@ export const signIn = mutation({
       entityType: "user",
       entityId: userId,
       entityCode: user.code,
-      summary: `${user.name} signed in`,
+      summary: `${user.name} signed in${device ? ` (${device.slice(0, 60)})` : ""}`,
     });
     return { ok: true as const, token };
   },
@@ -153,7 +154,7 @@ export const signOut = mutation({
   args: { sessionToken: v.string() },
   handler: async (ctx, { sessionToken }) => {
     const found = await userFromSession(ctx, sessionToken);
-    if (found) await ctx.db.patch(found.session._id, { revokedAt: Date.now() });
+    if (found) await ctx.db.patch(found.session._id, { revokedAt: Date.now(), revokedReason: "Signed out" });
     return null;
   },
 });

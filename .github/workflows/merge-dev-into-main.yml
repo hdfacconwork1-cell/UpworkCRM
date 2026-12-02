@@ -1,18 +1,49 @@
-name: Merge dev into main
+name: Verify and merge dev into main
+
+# Production (Vercel) builds from main. Nothing reaches main unless the
+# type-check, the test suite and a production build pass on dev first.
 
 on:
   push:
     branches: [dev]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: merge-dev-into-main
 
 jobs:
-  merge:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out dev
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Install dependencies
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+
+      - name: Type-check (app and Convex functions)
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test
+
+      - name: Production build
+        # A placeholder URL is enough to compile; no secrets are used here.
+        env:
+          NEXT_PUBLIC_CONVEX_URL: https://ci-placeholder-000.convex.cloud
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npx next build
+
+  merge:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Check out main
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

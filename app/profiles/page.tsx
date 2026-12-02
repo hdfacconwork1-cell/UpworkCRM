@@ -221,6 +221,7 @@ function ProfileFormModal({
   const [name, setName] = useState(profile?.name ?? "");
   const [label, setLabel] = useState(profile?.reportingLabel ?? "");
   const [niche, setNiche] = useState(profile?.niche ?? "");
+  const settings = useApiQuery(api.settings.get, {});
   const [region, setRegion] = useState(profile?.region ?? "");
   const [status, setStatus] = useState(profile?.status ?? "active");
   const [error, setError] = useState("");
@@ -270,7 +271,12 @@ function ProfileFormModal({
           <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} />
         </Field>
         <Field label="Functional niche">
-          <input className="input" value={niche} onChange={(e) => setNiche(e.target.value)} />
+          <input className="input" list="service-categories" value={niche} onChange={(e) => setNiche(e.target.value)} />
+          <datalist id="service-categories">
+            {(settings?.settings.serviceCategories ?? []).map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
         </Field>
         <Field label="Region">
           <input className="input" value={region} onChange={(e) => setRegion(e.target.value)} />

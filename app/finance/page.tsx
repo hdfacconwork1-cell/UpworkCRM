@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowRight, Download, FileWarning, TrendingDown, Trendin
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { RequireCap } from "@/components/RequireCap";
-import { FilterField, FilterPanel, RangePicker, Select, useProfiles } from "@/components/sales/shared";
+import { FilterField, FilterPanel, RangePicker, Select, useProfiles, useTiming } from "@/components/sales/shared";
 import { Card, cn, EmptyState, Loading, PageHeader } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
@@ -80,6 +80,7 @@ function Kpi({ label, value, hint, tone }: { label: string; value: string; hint:
 }
 
 function Body({ data }: { data: Dash }) {
+  const timing = useTiming();
   const k = data.kpis;
   return (
     <div className="space-y-4">
@@ -129,7 +130,7 @@ function Body({ data }: { data: Dash }) {
             {[
               ["Escrow (funded)", data.pools.escrow, "Not earned yet"],
               ["In client review", data.pools.review, "Submitted work"],
-              ["Pending hold", data.pools.pending, "Released, ~5 days"],
+              ["Pending hold", data.pools.pending, `Released, ~${timing.holdDays} days`],
               ["Available", data.pools.available, "Ready to withdraw"],
             ].map(([label, v, hint]) => (
               <div key={label as string} className="rounded-lg bg-slate-50 p-3">

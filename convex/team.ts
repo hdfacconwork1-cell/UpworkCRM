@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { assertValidPin, hashPin, randomHex } from "./lib/crypto";
-import { audit, fail, nextCode, publicUser } from "./lib/core";
+import { audit, fail, nextCode, publicUser, revokeAllSessions } from "./lib/core";
 import { authedMutation, authedQuery } from "./lib/functions";
 import { roleValidator, userStatusValidator } from "./schema";
 
@@ -39,16 +39,6 @@ async function activeOwnerCount(ctx: MutationCtx, excluding?: Id<"users">) {
     .length;
 }
 
-async function revokeAllSessions(ctx: MutationCtx, userId: Id<"users">) {
-  const sessions = await ctx.db
-    .query("sessions")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
-  const now = Date.now();
-  for (const s of sessions) {
-    if (!s.revokedAt) await ctx.db.patch(s._id, { revokedAt: now });
-  }
-}
 
 function snapshot(u: Doc<"users">) {
   return {
@@ -139,7 +129,7 @@ export const update = authedMutation({
       status: args.status,
     });
     // Suspension or deactivation ends every open session immediately.
-    if (args.status !== "active") await revokeAllSessions(ctx, user._id);
+    if (args.status !== "active") await revokeAllSessions(ctx, user._id, `Account ${args.status}`);
 
     const after = snapshot((await ctx.db.get(user._id))!);
     await audit(ctx, ctx.viewer.user, {
@@ -176,8 +166,9 @@ export const setPin = authedMutation({
       failedPinAttempts: 0,
       lockedUntil: undefined,
     });
-    // A PIN reset signs the person out everywhere else.
-    if (!self) await revokeAllSessions(ctx, userId);
+    // A PIN change is sensitive: it signs the person out everywhere else.
+    // Changing your own PIN keeps only the session you changed it from.
+    await revokeAllSessions(ctx, userId, self ? "PIN changed" : "PIN reset by admin", self ? ctx.session._id : undefined);
     await audit(ctx, ctx.viewer.user, {
       action: "user.pin_set",
       entityType: "user",

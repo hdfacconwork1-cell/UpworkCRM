@@ -122,3 +122,19 @@ export function publicUser(user: Doc<"users">) {
   const { pinHash, pinSalt, ...rest } = user;
   return { ...rest, hasPin: Boolean(pinHash) };
 }
+
+// Ends a user's live sessions (sensitive changes, log out everywhere).
+export async function revokeAllSessions(ctx: MutationCtx, userId: Id<"users">, reason: string, keep?: Id<"sessions">) {
+  const sessions = await ctx.db
+    .query("sessions")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  const now = Date.now();
+  let count = 0;
+  for (const s of sessions) {
+    if (s._id === keep || s.revokedAt || s.expiresAt < now) continue;
+    await ctx.db.patch(s._id, { revokedAt: now, revokedReason: reason });
+    count++;
+  }
+  return count;
+}

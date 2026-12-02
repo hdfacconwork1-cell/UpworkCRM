@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { api } from "@/convex/_generated/api";
+import { DEFAULT_TIMING } from "@/convex/lib/timing";
 import { RANGE_LABELS, type RangeKey } from "@/lib/format";
 import { useApiQuery, useMe } from "@/lib/session";
 import { cn } from "../ui";
@@ -163,4 +164,9 @@ export function FilterField({ label, children, wide }: { label: string; children
       {children}
     </label>
   );
+}
+
+/** Upwork timing rules in force now (Settings), for forecast hints. */
+export function useTiming() {
+  return useApiQuery(api.settings.timing, {}) ?? DEFAULT_TIMING;
 }

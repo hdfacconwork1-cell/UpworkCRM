@@ -7,7 +7,7 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { centsToInput, dayToMs, money, msToDay, parseMoney, todayIso } from "@/lib/format";
 import { CLIENT_STATUS, ENGAGEMENT, READINESS, RELATIONSHIP } from "@/lib/labels";
 import { errorMessage, useApiMutation } from "@/lib/session";
-import { FormSection, Segmented, Select, useTeam } from "../sales/shared";
+import { FormSection, Segmented, Select, useTeam, useTiming } from "../sales/shared";
 import { Button, ErrorText, Field, Modal } from "../ui";
 
 export type ClientDetail = FunctionReturnType<typeof api.clients.get>;
@@ -372,6 +372,7 @@ export function MilestoneModal({
   projects: { _id: Id<"projects">; code: string; title: string; contractId: Id<"contracts"> }[];
   onClose: () => void;
 }) {
+  const timing = useTiming();
   const add = useApiMutation(api.billing.addMilestone);
   const update = useApiMutation(api.billing.updateMilestone);
   const [title, setTitle] = useState(milestone?.title ?? "");
@@ -430,7 +431,7 @@ export function MilestoneModal({
         <Field label="Production readiness" required>
           <Select value={readiness} onChange={setReadiness} options={READINESS.list} />
         </Field>
-        <Field label="PM target submission date" hint="Expected availability = this + 14 days review + 5 days hold.">
+        <Field label="PM target submission date" hint={`Expected availability = this + ${timing.reviewDays} days review + ${timing.holdDays} days hold.`}>
           <input type="date" className="input" value={target} onChange={(e) => setTarget(e.target.value)} />
         </Field>
       </div>

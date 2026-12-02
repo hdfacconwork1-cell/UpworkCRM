@@ -483,6 +483,8 @@ export default defineSchema({
     tokenHash: v.string(),
     expiresAt: v.number(),
     revokedAt: v.optional(v.number()),
+    revokedReason: v.optional(v.string()),
+    device: v.optional(v.string()), // short browser/OS label from the sign-in screen
   })
     .index("by_tokenHash", ["tokenHash"])
     .index("by_user", ["userId"]),
@@ -632,6 +634,35 @@ export default defineSchema({
     .index("by_source", ["profileId", "sourceRef"])
     .index("by_status", ["status"]),
 
+  // ── Platform (Phase 6) ──────────────────────────────────────────────────
+
+  // Single row of agency-wide settings. Absent = defaults (convex/lib/settings.ts).
+  appSettings: defineTable({
+    currency: v.string(), // reporting currency; Upwork pays USD
+    timeZone: v.string(), // IANA zone for display; stored dates stay UTC
+    weekStartsOn: v.union(v.literal("monday"), v.literal("sunday")),
+    serviceCategories: v.array(v.string()),
+    integrations: v.object({
+      driveFolderUrl: v.optional(v.string()),
+      trelloBoardUrl: v.optional(v.string()),
+      upworkExportNote: v.optional(v.string()),
+    }),
+    updatedAt: v.number(),
+    updatedBy: v.id("users"),
+  }),
+
+  // Versioned Upwork timing rules. A new version never edits an old one;
+  // the version in force at a moment is the latest effectiveFrom <= then.
+  timingRules: defineTable({
+    reviewDays: v.number(),
+    holdDays: v.number(),
+    hourlyDays: v.number(),
+    staleDays: v.number(),
+    effectiveFrom: v.number(),
+    note: v.string(),
+    setBy: v.id("users"),
+  }).index("by_effective", ["effectiveFrom"]),
+
   // Append-only. Never patched or deleted from the app.
   auditEvents: defineTable({
     at: v.number(),
@@ -650,5 +681,6 @@ export default defineSchema({
     .index("by_at", ["at"])
     .index("by_actor", ["actorId", "at"])
     .index("by_entity", ["entityType", "entityId", "at"])
-    .index("by_client", ["clientId", "at"]),
+    .index("by_client", ["clientId", "at"])
+    .index("by_action", ["action", "at"]),
 });

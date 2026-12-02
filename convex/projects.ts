@@ -8,6 +8,7 @@ import {
   DAY_MS,
   loadContract,
   loadProject,
+  loadTiming,
   milestoneForecast,
   STALE_FORECAST_DAYS,
   userNames,
@@ -23,13 +24,13 @@ function requireManager(viewer: Viewer) {
 }
 
 // Why a project needs attention. Empty = on track.
-function riskReasons(p: Doc<"projects">, now = Date.now()) {
+function riskReasons(p: Doc<"projects">, staleDays = STALE_FORECAST_DAYS, now = Date.now()) {
   const reasons: string[] = [];
   if (p.stage === "completed") return reasons;
   if (p.blocker) reasons.push(p.blocker);
   if (p.stage === "waiting_assets") reasons.push("Waiting for client assets");
   if (p.dueAt && p.dueAt < utcDay(now)) reasons.push("Past due date");
-  if (now - p.forecastUpdatedAt > STALE_FORECAST_DAYS * DAY_MS) reasons.push("Forecast not updated in 14 days");
+  if (now - p.forecastUpdatedAt > staleDays * DAY_MS) reasons.push(`Forecast not updated in ${staleDays} days`);
   return reasons;
 }
 
@@ -48,6 +49,7 @@ export const board = authedQuery({
     includeCompleted: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const timing = await loadTiming(ctx);
     ctx.viewer.require("projects.read");
     const me = ctx.viewer.user._id;
     const all = await ctx.db.query("projects").order("desc").collect();
@@ -89,7 +91,7 @@ export const board = authedQuery({
           deliverablesTotal: live.length,
           awaitingAssets: live.filter((d) => !d.assetsReceived && d.stage !== "completed").length,
           revisionRound: p.revisionRound,
-          risks: riskReasons(p),
+          risks: riskReasons(p, timing.staleDays),
           mine:
             p.pmId === me ||
             p.productionLeadId === me ||
@@ -130,7 +132,7 @@ export const board = authedQuery({
       workload: [...load.values()].sort((a, b) => b.open - a.open),
       kpis: {
         active: visible.filter((p) => p.stage !== "completed").length,
-        atRisk: visible.filter((p) => riskReasons(p).length).length,
+        atRisk: visible.filter((p) => riskReasons(p, timing.staleDays).length).length,
         waitingAssets: visible.filter((p) => p.stage === "waiting_assets").length,
         inReview: visible.filter((p) => p.stage === "client_review").length,
         dueThisWeek: visible.filter(
@@ -166,6 +168,7 @@ export const contractOptions = authedQuery({
 export const get = authedQuery({
   args: { projectId: v.id("projects") },
   handler: async (ctx, { projectId }) => {
+    const timing = await loadTiming(ctx);
     const project = await loadProject(ctx, ctx.viewer, projectId);
     const client = await ctx.db.get(project.clientId);
     const contract = await ctx.db.get(project.contractId);
@@ -193,7 +196,7 @@ export const get = authedQuery({
     const manager = canManageProjects(ctx.viewer) && ctx.viewer.can("projects.write");
     return {
       project,
-      risks: riskReasons(project),
+      risks: riskReasons(project, timing.staleDays),
       client: client
         ? { _id: client._id, code: client.code, name: client.name, contact: seesMoney ? client.contact : undefined }
         : null,
@@ -227,7 +230,7 @@ export const get = authedQuery({
         pmTargetSubmitAt: m.pmTargetSubmitAt,
         cancelledAt: m.cancelledAt,
         amountCents: seesMoney ? m.amountCents : undefined,
-        ...milestoneForecast(m),
+        ...milestoneForecast(m, Date.now(), timing),
       })),
       activity,
       canManage: manager,

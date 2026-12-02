@@ -447,7 +447,7 @@ export const overview = authedQuery({
             for (const m of plan.milestones) {
               if (m.cancelledAt) continue;
               const remaining = m.amountCents - milestoneMoney(plan.ledger.filter((e) => e.milestoneId === m._id)).releasedCents;
-              if (remaining > 0 && milestoneForecast(m, now).reliability === "at_risk") atRiskBillingCents += remaining;
+              if (remaining > 0 && milestoneForecast(m, now, plan.timing).reliability === "at_risk") atRiskBillingCents += remaining;
             }
           }
         }

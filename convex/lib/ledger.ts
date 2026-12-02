@@ -1,7 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { audit, fail, nextCode } from "./core";
-import { DAY_MS, SECURITY_HOLD_DAYS } from "./timing";
+import { DAY_MS, DEFAULT_TIMING, type Timing } from "./timing";
 
 // The verified journal (SRS §4.2–4.6, §7.2). Every event moves an amount from
 // one money stage to another; "outside" (client, Upwork, vendors) is no stage.
@@ -136,7 +136,7 @@ export function milestoneMoney(events: Doc<"financialEvents">[]) {
   return { fundedCents: funded, inEscrowCents: pools.escrow, inReviewCents: pools.review, releasedCents: released, lastReleaseAt };
 }
 
-export const projectedClearAt = (releaseAt: number) => releaseAt + SECURITY_HOLD_DAYS * DAY_MS;
+export const projectedClearAt = (releaseAt: number, t: Timing = DEFAULT_TIMING) => releaseAt + t.holdDays * DAY_MS;
 
 // ── Posting ─────────────────────────────────────────────────────────────────
 

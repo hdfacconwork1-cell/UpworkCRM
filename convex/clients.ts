@@ -258,10 +258,10 @@ export const get = authedQuery({
           ...k,
           ledger: plan.ledger,
           forecast: plan.forecast,
-          milestones: plan.milestones.map((m) => ({ ...m, ...milestoneForecast(m) })),
+          milestones: plan.milestones.map((m) => ({ ...m, ...milestoneForecast(m, Date.now(), plan.timing) })),
           weeks: plan.weeks
             .sort((a, b) => b.weekStart - a.weekStart)
-            .map((w) => ({ ...w, expectedAvailableAt: hourlyAvailableAt(w.weekStart) })),
+            .map((w) => ({ ...w, expectedAvailableAt: hourlyAvailableAt(w.weekStart, plan.timing) })),
         };
       }),
     );

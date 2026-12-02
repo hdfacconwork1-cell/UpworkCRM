@@ -18,6 +18,7 @@ import {
 import { ProjectFormModal } from "@/components/delivery/ProjectModals";
 import { RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
 import { RequireCap } from "@/components/RequireCap";
+import { useTiming } from "@/components/sales/shared";
 import { Badge, Button, Card, cn, EmptyState, formatDateTime, Loading, PageHeader, Stat } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -241,6 +242,7 @@ type ContractAction =
   | { kind: "editMilestone" | "cancelMilestone"; contract: ContractRow; milestone: MilestoneRow };
 
 function Contracts({ detail }: { detail: ClientDetail }) {
+  const timing = useTiming();
   const { can } = useSession();
   const [action, setAction] = useState<ContractAction | null>(null);
   const close = () => setAction(null);
@@ -329,7 +331,7 @@ function Contracts({ detail }: { detail: ClientDetail }) {
             )}
             {k.forecast.staleCount > 0 && (
               <p className="mx-4 mb-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-                {k.forecast.staleCount} milestone forecast(s) haven't been updated in 14 days.
+                {k.forecast.staleCount} milestone forecast(s) haven't been updated in {timing.staleDays} days.
               </p>
             )}
 

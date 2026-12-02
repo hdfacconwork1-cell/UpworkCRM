@@ -252,7 +252,7 @@ describe("Access and attribution (SRS §9 RBAC bypass, Sales reassignment)", () 
     const bidId = await t.mutation(api.bids.create, { sessionToken: shuja.token, ...bidArgs(faizan) });
     await t.mutation(api.bids.correctOriginals, { sessionToken: owner, bidId, ...originalsOf(faizan, 18), reason: "Typo in Connects" });
     const events = await t.query(api.auditLog.recent, { sessionToken: owner, search: "originals" });
-    expect(events[0]?.reason).toBe("Typo in Connects");
+    expect(events.rows[0]?.reason).toBe("Typo in Connects");
     expect((await t.query(api.bids.get, { sessionToken: owner, bidId })).netConnects).toBe(48);
   });
 });

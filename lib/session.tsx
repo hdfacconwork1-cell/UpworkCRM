@@ -5,10 +5,11 @@ import {
   useMutation,
   useQuery,
 } from "convex/react";
-import type {
-  FunctionArgs,
-  FunctionReference,
-  FunctionReturnType,
+import {
+  getFunctionName,
+  type FunctionArgs,
+  type FunctionReference,
+  type FunctionReturnType,
 } from "convex/server";
 import {
   createContext,
@@ -107,14 +108,36 @@ export function useApiQuery<F extends FunctionReference<"query">>(
   );
 }
 
+/** A refusal by role, as opposed to a validation message. */
+export function isPermissionError(error: unknown) {
+  if (!(error instanceof ConvexError) || typeof error.data !== "string") return false;
+  return /permission|^Only (an?|the) /i.test(error.data);
+}
+
+/** Logs a refused action or blocked page to the audit trail (best effort). */
+export function useReportDenied() {
+  const { token } = useSession();
+  const report = useMutation(api.security.reportDenied);
+  return useCallback(
+    (where: string) => {
+      if (token) report({ sessionToken: token, where }).catch(() => {});
+    },
+    [report, token],
+  );
+}
+
 /** useMutation that adds the session token automatically. */
 export function useApiMutation<F extends FunctionReference<"mutation">>(fn: F) {
   const { token } = useSession();
   const mutate = useMutation(fn);
+  const reportDenied = useReportDenied();
   return useCallback(
     (args: SessionArgs<F>): Promise<FunctionReturnType<F>> =>
-      mutate({ ...args, sessionToken: token ?? "" } as any),
-    [mutate, token],
+      mutate({ ...args, sessionToken: token ?? "" } as any).catch((error: unknown) => {
+        if (isPermissionError(error)) reportDenied(getFunctionName(fn));
+        throw error;
+      }),
+    [mutate, token, fn, reportDenied],
   );
 }
 

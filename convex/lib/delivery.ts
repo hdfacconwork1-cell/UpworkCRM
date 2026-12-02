@@ -4,15 +4,19 @@ import { fail, profileScope, type Viewer } from "./core";
 import { AGENCY_WIDE_ROLES } from "./permissions";
 
 import { milestoneMoney, projectedClearAt } from "./ledger";
+import { loadTiming } from "./settings";
 import {
   DAY_MS,
+  DEFAULT_TIMING,
   FIXED_REVIEW_DAYS,
   HOURLY_AVAILABLE_AFTER_DAYS,
   SECURITY_HOLD_DAYS,
   STALE_FORECAST_DAYS,
+  type Timing,
 } from "./timing";
 
-export { DAY_MS, FIXED_REVIEW_DAYS, HOURLY_AVAILABLE_AFTER_DAYS, SECURITY_HOLD_DAYS, STALE_FORECAST_DAYS };
+export { DAY_MS, DEFAULT_TIMING, FIXED_REVIEW_DAYS, HOURLY_AVAILABLE_AFTER_DAYS, SECURITY_HOLD_DAYS, STALE_FORECAST_DAYS, loadTiming };
+export type { Timing };
 
 export function utcDay(ms: number) {
   const d = new Date(ms);
@@ -28,15 +32,15 @@ export function mondayOf(ms: number) {
 export type Reliability = "secure" | "estimated" | "at_risk" | "cancelled";
 
 // PM readiness × target date → expected availability and how much to trust it.
-export function milestoneForecast(m: Doc<"milestones">, now = Date.now()) {
+export function milestoneForecast(m: Doc<"milestones">, now = Date.now(), t: Timing = DEFAULT_TIMING) {
   if (m.cancelledAt) {
     return { expectedAvailableAt: undefined, reliability: "cancelled" as Reliability, reason: "Cancelled", stale: false };
   }
-  const stale = now - m.forecastUpdatedAt > STALE_FORECAST_DAYS * DAY_MS;
+  const stale = now - m.forecastUpdatedAt > t.staleDays * DAY_MS;
   if (!m.pmTargetSubmitAt) {
     return { expectedAvailableAt: undefined, reliability: "at_risk" as Reliability, reason: "No PM submission date", stale };
   }
-  const expectedAvailableAt = m.pmTargetSubmitAt + (FIXED_REVIEW_DAYS + SECURITY_HOLD_DAYS) * DAY_MS;
+  const expectedAvailableAt = m.pmTargetSubmitAt + (t.reviewDays + t.holdDays) * DAY_MS;
   if (m.readiness === "awaiting_assets" || m.readiness === "not_started") {
     return {
       expectedAvailableAt,
@@ -54,8 +58,8 @@ export function milestoneForecast(m: Doc<"milestones">, now = Date.now()) {
   return { expectedAvailableAt, reliability: "estimated" as Reliability, reason: "In production with a PM date", stale };
 }
 
-export function hourlyAvailableAt(weekStart: number) {
-  return weekStart + HOURLY_AVAILABLE_AFTER_DAYS * DAY_MS;
+export function hourlyAvailableAt(weekStart: number, t: Timing = DEFAULT_TIMING) {
+  return weekStart + t.hourlyDays * DAY_MS;
 }
 
 export function monthBounds(now = Date.now()) {
@@ -146,6 +150,7 @@ export function contractForecast(
   weeks: Doc<"hourlyWeeks">[],
   now = Date.now(),
   ledger: Doc<"financialEvents">[] = [],
+  t: Timing = DEFAULT_TIMING,
 ): ContractForecast {
   const { start, end } = monthBounds(now);
   const live = milestones.filter((m) => !m.cancelledAt);
@@ -169,12 +174,12 @@ export function contractForecast(
       // Platform-confirmed releases override the PM forecast (SRS §4.3).
       const money = milestoneMoney(ledger.filter((e) => e.milestoneId === m._id));
       if (money.releasedCents > 0 && money.lastReleaseAt) {
-        const clearAt = projectedClearAt(money.lastReleaseAt);
+        const clearAt = projectedClearAt(money.lastReleaseAt, t);
         if (clearAt >= today && clearAt >= start && clearAt <= end) expected += money.releasedCents;
       }
       const remaining = m.amountCents - money.releasedCents;
       if (remaining <= 0) continue;
-      const f = milestoneForecast(m, now);
+      const f = milestoneForecast(m, now, t);
       if (f.stale) staleCount++;
       if (f.reliability === "at_risk") {
         // Undated or slipping work is risk regardless of month.
@@ -189,7 +194,7 @@ export function contractForecast(
     const billedWeeks = new Set(ledger.filter((e) => e.hourlyWeekId && !e.reversesId).map((e) => e.hourlyWeekId));
     for (const w of weeks) {
       if (billedWeeks.has(w._id)) continue; // confirmed on Upwork; the ledger carries it now
-      const at = hourlyAvailableAt(w.weekStart);
+      const at = hourlyAvailableAt(w.weekStart, t);
       if (at >= start && at <= end) expected += w.amountCents;
     }
   }
@@ -221,7 +226,8 @@ export async function contractPlan(ctx: QueryCtx, contract: Doc<"contracts">) {
     .query("financialEvents")
     .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
     .collect();
-  return { milestones, weeks, ledger, forecast: contractForecast(contract, milestones, weeks, Date.now(), ledger) };
+  const timing = await loadTiming(ctx);
+  return { milestones, weeks, ledger, timing, forecast: contractForecast(contract, milestones, weeks, Date.now(), ledger, timing) };
 }
 
 export async function userNames(ctx: QueryCtx, ids: (Id<"users"> | undefined)[]) {

@@ -7,6 +7,7 @@ import {
   DAY_MS,
   hourlyAvailableAt,
   loadClient,
+  loadTiming,
   milestoneForecast,
   utcDay,
 } from "./lib/delivery";
@@ -408,6 +409,7 @@ export const dashboard = authedQuery({
   handler: async (ctx, args) => {
     ctx.viewer.require("finance.read");
     const now = Date.now();
+    const timing = await loadTiming(ctx);
     const profiles = await scopedProfiles(ctx, ctx.viewer, args.profileId);
     const events = await eventsFor(ctx, profiles);
     args = { ...args, to: args.to + DAY_MS - 1 }; // inclusive day
@@ -445,7 +447,7 @@ export const dashboard = authedQuery({
       const used = linked.reduce((s, x) => s + (x.fromStage === "pending" ? x.amountCents : x.toStage === "pending" ? -x.amountCents : 0), 0);
       const left = e.amountCents - used;
       if (left <= 0 || events.some((r) => r.reversesId === e._id)) continue;
-      const at = projectedClearAt(e.effectiveAt);
+      const at = projectedClearAt(e.effectiveAt, timing);
       place(at, confirmed, left);
       if (in30(at)) expected30 += left;
     }
@@ -467,7 +469,7 @@ export const dashboard = authedQuery({
               const money = milestoneMoney(plan.ledger.filter((e) => e.milestoneId === m._id));
               const remaining = m.amountCents - money.releasedCents;
               if (remaining <= 0) continue;
-              const f = milestoneForecast(m, now);
+              const f = milestoneForecast(m, now, plan.timing);
               if (f.reliability === "at_risk" || !f.expectedAvailableAt) {
                 atRiskCents += remaining;
                 clientRisk += remaining;
@@ -483,7 +485,7 @@ export const dashboard = authedQuery({
             const billed = new Set(plan.ledger.map((e) => e.hourlyWeekId).filter(Boolean));
             for (const w of plan.weeks) {
               if (billed.has(w._id)) continue;
-              const at = hourlyAvailableAt(w.weekStart);
+              const at = hourlyAvailableAt(w.weekStart, timing);
               if (at < utcDay(now) - 30 * DAY_MS) continue; // long past: should be in the ledger by now
               place(at, planned, w.amountCents);
               if (in30(at)) {

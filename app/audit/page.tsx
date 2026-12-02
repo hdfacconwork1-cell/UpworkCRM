@@ -1,29 +1,50 @@
 "use client";
 
-import { useState } from "react";
+import { Download, Upload } from "lucide-react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 import { RequireCap } from "@/components/RequireCap";
-import {
-  Badge,
-  Card,
-  EmptyState,
-  formatDateTime,
-  Loading,
-  PageHeader,
-} from "@/components/ui";
+import { FilterField, FilterPanel, Select, useTeam } from "@/components/sales/shared";
+import { Badge, Button, Card, EmptyState, formatDateTime, Loading, PageHeader, Stat } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
-import { useApiQuery } from "@/lib/session";
+import type { Id } from "@/convex/_generated/dataModel";
+import { dayToMs, downloadCsv } from "@/lib/format";
+import { useApiQuery, useSession } from "@/lib/session";
 
 const ENTITY_TYPES = [
-  { value: "", label: "All records" },
   { value: "user", label: "Users & sign-in" },
+  { value: "access", label: "Refused access" },
   { value: "upworkProfile", label: "Upwork profiles" },
-  { value: "system", label: "System" },
+  { value: "target", label: "Targets" },
+  { value: "bid", label: "Bids" },
+  { value: "lead", label: "Leads" },
+  { value: "client", label: "Clients" },
+  { value: "contract", label: "Contracts" },
+  { value: "milestone", label: "Milestones" },
+  { value: "project", label: "Projects" },
+  { value: "financialEvent", label: "Financial events" },
+  { value: "refundCase", label: "Refunds" },
+  { value: "importBatch", label: "CSV imports" },
+  { value: "system", label: "Settings & system" },
+];
+
+const ACTIONS = [
+  { value: "auth.", label: "Sign-in" },
+  { value: "security.denied", label: "Refused actions" },
+  { value: "account.", label: "Account & sessions" },
+  { value: "user.", label: "User changes" },
+  { value: "settings.", label: "Settings changes" },
+  { value: "backup.", label: "Backups" },
+  { value: "profile.", label: "Profile changes" },
+  { value: "finance.", label: "Finance postings" },
+  { value: "refund.", label: "Refunds" },
 ];
 
 function toneFor(action: string) {
-  if (action.includes("failed") || action.includes("locked") || action.includes("suspended"))
+  if (action.includes("failed") || action.includes("locked") || action.includes("suspended") || action.includes("denied") || action.includes("reversed"))
     return "red" as const;
-  if (action.startsWith("auth.")) return "gray" as const;
+  if (action.startsWith("auth.") || action.startsWith("account.")) return "gray" as const;
+  if (action.startsWith("settings.") || action.startsWith("backup.")) return "purple" as const;
   if (action.includes("created")) return "green" as const;
   return "blue" as const;
 }
@@ -37,48 +58,123 @@ export default function AuditPage() {
 }
 
 function AuditTrail() {
+  const team = useTeam();
+  const { can } = useSession();
   const [entityType, setEntityType] = useState("");
+  const [action, setAction] = useState("");
+  const [actorId, setActorId] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [search, setSearch] = useState("");
-  const events = useApiQuery(api.auditLog.recent, {
+
+  // Deep links such as /audit?action=security.denied from alerts.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get("action")) setAction(p.get("action")!);
+    if (p.get("type")) setEntityType(p.get("type")!);
+  }, []);
+
+  const result = useApiQuery(api.auditLog.recent, {
     entityType: entityType || undefined,
-    search: search || undefined,
+    action: action || undefined,
+    actorId: (actorId || undefined) as Id<"users"> | undefined,
+    from: dayToMs(from),
+    to: dayToMs(to),
+    search: search.trim() || undefined,
   });
+  const summary = useApiQuery(api.auditLog.securitySummary, {});
+  const events = result?.rows;
+
+  const exportCsv = () =>
+    events &&
+    downloadCsv("audit-trail.csv", [
+      ["Time (UTC)", "Actor", "Action", "Record type", "Record", "Summary", "Reason", "Before", "After"],
+      ...events.map((e) => [
+        new Date(e.at).toISOString(),
+        e.actorName,
+        e.action,
+        e.entityType,
+        e.entityCode ?? e.entityId,
+        e.summary,
+        e.reason ?? "",
+        e.before === undefined ? "" : JSON.stringify(e.before),
+        e.after === undefined ? "" : JSON.stringify(e.after),
+      ]),
+    ]);
+
+  const clear = () => {
+    setEntityType("");
+    setAction("");
+    setActorId("");
+    setFrom("");
+    setTo("");
+    setSearch("");
+  };
 
   return (
     <>
       <PageHeader
         title="Audit, Imports & Reconciliation"
-        subtitle="Append-only record of every change: who, what, when, and before → after."
+        subtitle="Append-only record of every change: who, what, when, and before → after. Nothing here can be edited or deleted from the app."
         screenId="PAGE-SECURITY-AUDIT-01"
+        actions={
+          <>
+            {can("finance.read") && (
+              <Link href="/finance/transactions" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                <Upload size={14} /> CSV imports & reconciliation
+              </Link>
+            )}
+            <Button onClick={exportCsv} disabled={!events?.length}>
+              <Download size={14} /> Export
+            </Button>
+          </>
+        }
       />
 
-      <div className="mb-4 flex flex-wrap gap-3">
-        <input
-          className="input max-w-sm"
-          placeholder="Search actor, record ID or action…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select
-          className="input max-w-[200px]"
-          value={entityType}
-          onChange={(e) => setEntityType(e.target.value)}
-        >
-          {ENTITY_TYPES.map((t) => (
-            <option key={t.value} value={t.value}>
-              {t.label}
-            </option>
-          ))}
-        </select>
-      </div>
+      {summary && (
+        <div className="mb-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <Stat label="Sign-ins (7 days)" value={summary.signIns} />
+          <Stat label="Wrong PINs" value={summary.failedPins} />
+          <Stat label="Lockouts" value={summary.lockouts} />
+          <Stat label="Refused actions" value={summary.denied} hint="Role checks that blocked a request" />
+          <Stat label="Settings changes" value={summary.settingsChanges} />
+          <Stat label="Data exports" value={summary.exports} />
+        </div>
+      )}
 
-      <Card
-        title="Immutable user & system activity"
-        actions={
-          <span className="text-xs text-slate-500">
-            CSV imports & reconciliation arrive in Phase 4
+      <FilterPanel
+        footer={
+          <span className="flex flex-wrap items-center gap-3">
+            Search also looks inside before/after values.
+            <button type="button" onClick={clear} className="font-medium text-brand-700 hover:underline">
+              Clear filters
+            </button>
           </span>
         }
+      >
+        <FilterField label="Search" wide>
+          <input className="input" placeholder="Actor, record ID, value…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </FilterField>
+        <FilterField label="Actor">
+          <Select value={actorId} onChange={setActorId} placeholder="Anyone" options={team.map((u) => ({ value: u._id as string, label: u.name }))} />
+        </FilterField>
+        <FilterField label="Record type">
+          <Select value={entityType} onChange={setEntityType} placeholder="All records" options={ENTITY_TYPES} />
+        </FilterField>
+        <FilterField label="Action">
+          <Select value={action} onChange={setAction} placeholder="All actions" options={ACTIONS.some((a) => a.value === action) || !action ? ACTIONS : [...ACTIONS, { value: action, label: action }]} />
+        </FilterField>
+        <FilterField label="From">
+          <input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </FilterField>
+        <FilterField label="To">
+          <input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} />
+        </FilterField>
+      </FilterPanel>
+
+      <Card
+        title={result ? `Activity (${result.total > result.rows.length ? `first ${result.rows.length} of ${result.total}` : result.total})` : "Activity"}
+        actions={result?.truncated ? <span className="text-xs text-amber-700">Older events beyond the scan window — narrow the dates</span> : undefined}
         bodyClassName="overflow-x-auto"
       >
         {events === undefined ? (
@@ -104,20 +200,14 @@ function AuditTrail() {
                   <td>
                     <Badge tone={toneFor(e.action)}>{e.action}</Badge>
                   </td>
-                  <td className="whitespace-nowrap font-mono text-xs text-slate-500">
-                    {e.entityCode ?? "—"}
-                  </td>
+                  <td className="whitespace-nowrap font-mono text-xs text-slate-500">{e.entityCode ?? "—"}</td>
                   <td>
                     <div className="text-slate-700">{e.summary}</div>
-                    {e.reason && (
-                      <div className="text-xs text-slate-500">Reason: {e.reason}</div>
-                    )}
+                    {e.reason && <div className="text-xs text-slate-500">Reason: {e.reason}</div>}
                     {(e.before !== undefined || e.after !== undefined) && (
                       <details className="mt-1 text-xs text-slate-500">
                         <summary className="cursor-pointer select-none">Before → after</summary>
-                        <pre className="mt-1 max-w-xl overflow-x-auto rounded bg-slate-50 p-2">
-                          {JSON.stringify({ before: e.before, after: e.after }, null, 2)}
-                        </pre>
+                        <pre className="mt-1 max-w-xl overflow-x-auto rounded bg-slate-50 p-2">{JSON.stringify({ before: e.before, after: e.after }, null, 2)}</pre>
                       </details>
                     )}
                   </td>

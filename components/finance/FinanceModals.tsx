@@ -9,7 +9,7 @@ import { CSV_TEMPLATE, mapUpworkCsv, sha256Hex, type ParsedRow } from "@/lib/csv
 import { centsToInput, dayToMs, formatDay, money, parseCount, parseMoney, todayIso } from "@/lib/format";
 import { EXPENSE_CATEGORY, FINANCE_KIND, IMPORT_ROW_STATUS, MONEY_STAGE } from "@/lib/labels";
 import { errorMessage, useApiMutation, useApiQuery } from "@/lib/session";
-import { FormSection, Select } from "../sales/shared";
+import { FormSection, Select, useTiming } from "../sales/shared";
 import { Badge, Button, ErrorText, Field, Loading, Modal } from "../ui";
 
 type Kind = (typeof FINANCE_KIND.list)[number]["value"];
@@ -56,6 +56,7 @@ export function RecordEventModal({
   defaultProfileId?: Id<"upworkProfiles">;
   onClose: () => void;
 }) {
+  const timing = useTiming();
   const record = useApiMutation(api.finance.record);
   const [profileId, setProfileId] = useState<string>(defaultProfileId ?? "");
   const options = useApiQuery(api.finance.formOptions, { profileId: (profileId || undefined) as Id<"upworkProfiles"> | undefined });
@@ -269,7 +270,7 @@ export function RecordEventModal({
       )}
 
       {profileId && kind === "cleared" && options && (
-        <Field label="Release that cleared" hint="Its projected clear date is the release date + 5 days.">
+        <Field label="Release that cleared" hint={`Its projected clear date is the release date + ${timing.holdDays} days.`}>
           <Select
             value={releaseId}
             onChange={(v) => {
