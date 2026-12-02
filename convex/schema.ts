@@ -202,6 +202,14 @@ export const importRowStatusValidator = v.union(
   v.literal("rejected"),
 );
 
+export const targetMetricValidator = v.union(
+  v.literal("bids"), // bids sent
+  v.literal("new_clients"), // clients converted (new sales)
+  v.literal("sales_value"), // first-contract value of new clients
+  v.literal("released"), // verified released earnings from won clients
+  v.literal("recurring_released"), // PM recurring: releases from repeat contracts
+);
+
 // The five approved Upwork client statistics (SRS §5.2). Money in cents.
 export const clientStatsValidator = v.object({
   location: v.optional(v.string()),
@@ -298,7 +306,9 @@ export default defineSchema({
     stage: leadStageValidator, // stage the activity belongs to
     summary: v.string(),
     details: v.optional(v.string()),
-  }).index("by_lead", ["leadId", "at"]),
+  })
+    .index("by_lead", ["leadId", "at"])
+    .index("by_actor", ["byId", "at"]),
 
   // Every saved opportunity, plus snapshots at conversion and loss.
   opportunityVersions: defineTable({
@@ -506,6 +516,22 @@ export default defineSchema({
     .index("by_profile", ["profileId", "startAt"])
     .index("by_user", ["userId"]),
 
+  // Sales targets (SRS §6.3): per bidder or per profile, effective-dated.
+  // New-sale targets and PM recurring targets are separate metrics.
+  targets: defineTable({
+    metric: targetMetricValidator,
+    period: v.union(v.literal("daily"), v.literal("monthly")),
+    userId: v.optional(v.id("users")),
+    profileId: v.optional(v.id("upworkProfiles")),
+    value: v.number(), // count, or cents for money metrics
+    effectiveFrom: v.number(),
+    effectiveTo: v.optional(v.number()), // set when superseded; history kept
+    note: v.optional(v.string()),
+    setBy: v.id("users"),
+  })
+    .index("by_user", ["userId", "metric"])
+    .index("by_profile", ["profileId", "metric"]),
+
   // Append-only verified journal. Corrections are reversing events, never edits.
   financialEvents: defineTable({
     code: v.string(), // FIN-2026-0001
@@ -622,6 +648,7 @@ export default defineSchema({
     clientId: v.optional(v.id("clients")), // for a client's activity feed
   })
     .index("by_at", ["at"])
+    .index("by_actor", ["actorId", "at"])
     .index("by_entity", ["entityType", "entityId", "at"])
     .index("by_client", ["clientId", "at"]),
 });

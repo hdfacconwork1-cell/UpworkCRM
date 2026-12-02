@@ -7,6 +7,7 @@ import { useState, type ReactNode } from "react";
 import { ROLE_LABELS } from "@/convex/lib/permissions";
 import { NAV } from "@/lib/nav";
 import { useMe, useSession } from "@/lib/session";
+import { AlertsBell } from "./AlertsBell";
 import { Avatar, cn } from "./ui";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -98,6 +99,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <div className="flex-1" />
           <div className="flex items-center gap-3">
+            <AlertsBell />
             <Avatar name={me.name} />
             <div className="hidden text-right sm:block">
               <div className="text-sm font-semibold leading-tight text-slate-800">{me.name}</div>

@@ -1,8 +1,8 @@
 import { authedQuery } from "./lib/functions";
+import { dailyBidTarget } from "./lib/reporting";
 import { netConnects } from "./lib/sales";
 
 const DAY = 24 * 60 * 60 * 1000;
-const DAILY_BID_TARGET = 10; // configurable in System Settings (Phase 6)
 const OPEN = new Set(["active", "awaiting_reply", "on_hold"]);
 const REPLIED = new Set(["client_replied", "interviewed", "hired"]);
 
@@ -86,7 +86,7 @@ export const myQueue = authedQuery({
     return {
       kpis: {
         bidsToday: bidsToday.length,
-        dailyTarget: DAILY_BID_TARGET,
+        dailyTarget: await dailyBidTarget(ctx, me, todayStart),
         connectsToday: bidsToday.reduce((s, b) => s + netConnects(b), 0),
         repliesWaiting: bids.filter((b) => REPLIED.has(b.proposalStatus) && !b.leadId).length,
         followUpsDue: dueToday.length,

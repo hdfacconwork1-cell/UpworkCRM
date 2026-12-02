@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as alerts from "../alerts.js";
 import type * as auditLog from "../auditLog.js";
 import type * as auth from "../auth.js";
 import type * as bids from "../bids.js";
@@ -22,10 +23,12 @@ import type * as lib_delivery from "../lib/delivery.js";
 import type * as lib_functions from "../lib/functions.js";
 import type * as lib_ledger from "../lib/ledger.js";
 import type * as lib_permissions from "../lib/permissions.js";
+import type * as lib_reporting from "../lib/reporting.js";
 import type * as lib_sales from "../lib/sales.js";
 import type * as lib_timing from "../lib/timing.js";
 import type * as profiles from "../profiles.js";
 import type * as projects from "../projects.js";
+import type * as reports from "../reports.js";
 import type * as seed from "../seed.js";
 import type * as team from "../team.js";
 import type * as workspace from "../workspace.js";
@@ -37,6 +40,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  alerts: typeof alerts;
   auditLog: typeof auditLog;
   auth: typeof auth;
   bids: typeof bids;
@@ -51,10 +55,12 @@ declare const fullApi: ApiFromModules<{
   "lib/functions": typeof lib_functions;
   "lib/ledger": typeof lib_ledger;
   "lib/permissions": typeof lib_permissions;
+  "lib/reporting": typeof lib_reporting;
   "lib/sales": typeof lib_sales;
   "lib/timing": typeof lib_timing;
   profiles: typeof profiles;
   projects: typeof projects;
+  reports: typeof reports;
   seed: typeof seed;
   team: typeof team;
   workspace: typeof workspace;
