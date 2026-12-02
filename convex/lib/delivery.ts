@@ -1,0 +1,217 @@
+import type { Doc, Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { fail, profileScope, type Viewer } from "./core";
+import { AGENCY_WIDE_ROLES } from "./permissions";
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Upwork timing defaults (SRS §4.3). Configurable in Phase 6; platform
+// confirmations from the verified ledger always override these forecasts.
+export const FIXED_REVIEW_DAYS = 14;
+export const SECURITY_HOLD_DAYS = 5;
+// Hourly: Mon–Sun UTC week → invoiced Monday → review to Friday → available
+// the following Wednesday = week start + 16 days.
+export const HOURLY_AVAILABLE_AFTER_DAYS = 16;
+export const STALE_FORECAST_DAYS = 14;
+
+export function utcDay(ms: number) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+export function mondayOf(ms: number) {
+  const day = utcDay(ms);
+  const dow = (new Date(day).getUTCDay() + 6) % 7; // Monday = 0
+  return day - dow * DAY_MS;
+}
+
+export type Reliability = "secure" | "estimated" | "at_risk" | "cancelled";
+
+// PM readiness × target date → expected availability and how much to trust it.
+export function milestoneForecast(m: Doc<"milestones">, now = Date.now()) {
+  if (m.cancelledAt) {
+    return { expectedAvailableAt: undefined, reliability: "cancelled" as Reliability, reason: "Cancelled", stale: false };
+  }
+  const stale = now - m.forecastUpdatedAt > STALE_FORECAST_DAYS * DAY_MS;
+  if (!m.pmTargetSubmitAt) {
+    return { expectedAvailableAt: undefined, reliability: "at_risk" as Reliability, reason: "No PM submission date", stale };
+  }
+  const expectedAvailableAt = m.pmTargetSubmitAt + (FIXED_REVIEW_DAYS + SECURITY_HOLD_DAYS) * DAY_MS;
+  if (m.readiness === "awaiting_assets" || m.readiness === "not_started") {
+    return {
+      expectedAvailableAt,
+      reliability: "at_risk" as Reliability,
+      reason: m.readiness === "awaiting_assets" ? "Waiting for client assets" : "Work not started",
+      stale,
+    };
+  }
+  if (m.readiness !== "delivered" && m.pmTargetSubmitAt < utcDay(now)) {
+    return { expectedAvailableAt, reliability: "at_risk" as Reliability, reason: "PM submission date has passed", stale };
+  }
+  if (m.readiness === "delivered") {
+    return { expectedAvailableAt, reliability: "secure" as Reliability, reason: "Work delivered", stale };
+  }
+  return { expectedAvailableAt, reliability: "estimated" as Reliability, reason: "In production with a PM date", stale };
+}
+
+export function hourlyAvailableAt(weekStart: number) {
+  return weekStart + HOURLY_AVAILABLE_AFTER_DAYS * DAY_MS;
+}
+
+export function monthBounds(now = Date.now()) {
+  const d = new Date(now);
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  const end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 1;
+  return { start, end };
+}
+
+// ── Access ─────────────────────────────────────────────────────────────────
+
+export function isAgencyWide(viewer: Viewer) {
+  return viewer.user.roles.some((r) => AGENCY_WIDE_ROLES.includes(r));
+}
+
+/** Owner, BUH, PM and Production Lead may plan and edit projects. */
+export function canManageProjects(viewer: Viewer) {
+  return ["owner", "buh", "pm", "production_lead"].some((r) => viewer.hasRole(r as never));
+}
+
+export async function canSeeClient(ctx: QueryCtx, viewer: Viewer, client: Doc<"clients">) {
+  if (!viewer.can("clients.read")) return false;
+  if (client.pmId === viewer.user._id) return true;
+  const scope = await profileScope(ctx, viewer.user);
+  return scope === "all" || scope.has(client.profileId);
+}
+
+export async function loadClient(ctx: QueryCtx, viewer: Viewer, clientId: Id<"clients">) {
+  const client = await ctx.db.get(clientId);
+  if (!client) fail("Client not found.");
+  if (!(await canSeeClient(ctx, viewer, client))) fail("You don't have access to this client.");
+  return client;
+}
+
+export async function loadContract(ctx: QueryCtx, viewer: Viewer, contractId: Id<"contracts">) {
+  const contract = await ctx.db.get(contractId);
+  if (!contract) fail("Contract not found.");
+  const client = await loadClient(ctx, viewer, contract.clientId);
+  return { contract, client };
+}
+
+export async function canSeeProject(ctx: QueryCtx, viewer: Viewer, project: Doc<"projects">) {
+  if (!viewer.can("projects.read")) return false;
+  const me = viewer.user._id;
+  if (isAgencyWide(viewer)) return true;
+  if (project.pmId === me || project.productionLeadId === me || project.leadEditorId === me) return true;
+  if (viewer.hasRole("pm") || viewer.hasRole("bidder")) {
+    const scope = await profileScope(ctx, viewer.user);
+    if (scope === "all" || scope.has(project.profileId)) return true;
+  }
+  // Editors see projects where they edit at least one deliverable.
+  const mine = await ctx.db
+    .query("deliverables")
+    .withIndex("by_editor", (q) => q.eq("editorId", me))
+    .collect();
+  return mine.some((d) => d.projectId === project._id);
+}
+
+export async function loadProject(ctx: QueryCtx, viewer: Viewer, projectId: Id<"projects">) {
+  const project = await ctx.db.get(projectId);
+  if (!project) fail("Project not found.");
+  if (!(await canSeeProject(ctx, viewer, project))) fail("You don't have access to this project.");
+  return project;
+}
+
+/** Owner, BUH and PM plan the billing side (milestones, hourly weeks). */
+export function canPlanBilling(viewer: Viewer) {
+  return viewer.hasRole("owner") || viewer.hasRole("buh") || viewer.hasRole("pm");
+}
+
+// ── Forecast per contract ──────────────────────────────────────────────────
+// "Expected this month" counts only secure/estimated plan items that become
+// available this month; at-risk items are reported separately. When nothing
+// is planned yet, the contract's manual estimate is used and labelled so.
+
+export type ContractForecast = {
+  expectedThisMonthCents: number;
+  atRiskCents: number;
+  plannedTotalCents: number;
+  source: "plan" | "manual" | "none" | "ended";
+  overPlanned: boolean;
+  staleCount: number;
+};
+
+export function contractForecast(
+  contract: Doc<"contracts">,
+  milestones: Doc<"milestones">[],
+  weeks: Doc<"hourlyWeeks">[],
+  now = Date.now(),
+): ContractForecast {
+  const { start, end } = monthBounds(now);
+  const live = milestones.filter((m) => !m.cancelledAt);
+  const plannedTotalCents =
+    contract.billing === "fixed"
+      ? live.reduce((s, m) => s + m.amountCents, 0)
+      : weeks.reduce((s, w) => s + w.amountCents, 0);
+  const overPlanned =
+    contract.billing === "fixed" &&
+    contract.agreedValueCents !== undefined &&
+    plannedTotalCents > contract.agreedValueCents;
+  if (contract.status === "ended") {
+    return { expectedThisMonthCents: 0, atRiskCents: 0, plannedTotalCents, source: "ended", overPlanned, staleCount: 0 };
+  }
+  let expected = 0;
+  let atRisk = 0;
+  let staleCount = 0;
+  if (contract.billing === "fixed") {
+    for (const m of live) {
+      const f = milestoneForecast(m, now);
+      if (f.stale) staleCount++;
+      if (f.reliability === "at_risk") {
+        // Undated or slipping work is risk regardless of month.
+        if (!f.expectedAvailableAt || f.expectedAvailableAt <= end) atRisk += m.amountCents;
+        continue;
+      }
+      if (f.expectedAvailableAt && f.expectedAvailableAt >= start && f.expectedAvailableAt <= end) {
+        expected += m.amountCents;
+      }
+    }
+  } else {
+    for (const w of weeks) {
+      const at = hourlyAvailableAt(w.weekStart);
+      if (at >= start && at <= end) expected += w.amountCents;
+    }
+  }
+  const hasPlan = contract.billing === "fixed" ? live.length > 0 : weeks.length > 0;
+  if (!hasPlan) {
+    const manual = contract.expectedThisMonthCents ?? 0;
+    return {
+      expectedThisMonthCents: manual,
+      atRiskCents: 0,
+      plannedTotalCents,
+      source: manual ? "manual" : "none",
+      overPlanned,
+      staleCount,
+    };
+  }
+  return { expectedThisMonthCents: expected, atRiskCents: atRisk, plannedTotalCents, source: "plan", overPlanned, staleCount };
+}
+
+export async function contractPlan(ctx: QueryCtx, contract: Doc<"contracts">) {
+  const milestones = await ctx.db
+    .query("milestones")
+    .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
+    .collect();
+  const weeks = await ctx.db
+    .query("hourlyWeeks")
+    .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
+    .collect();
+  return { milestones, weeks, forecast: contractForecast(contract, milestones, weeks) };
+}
+
+export async function userNames(ctx: QueryCtx, ids: (Id<"users"> | undefined)[]) {
+  const unique = [...new Set(ids.filter((x): x is Id<"users"> => Boolean(x)))];
+  const docs = await Promise.all(unique.map((id) => ctx.db.get(id)));
+  const map = new Map<Id<"users">, string>();
+  docs.forEach((d) => d && map.set(d._id, d.name));
+  return (id: Id<"users"> | undefined) => (id ? map.get(id) : undefined);
+}

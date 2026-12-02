@@ -70,7 +70,9 @@ function LeadDetail({ leadId }: { leadId: Id<"leads"> }) {
           <>
             <Badge tone={LEAD_OUTCOME.tone(lead.outcome)}>{LEAD_OUTCOME.label(lead.outcome)}</Badge>
             {lead.client ? (
-              <Badge tone="green">Client {lead.client.code}</Badge>
+              <Link href={`/clients/${lead.client._id}`}>
+                <Badge tone="green">Client {lead.client.code} →</Badge>
+              </Link>
             ) : (
               write && (
                 <Button
@@ -335,7 +337,7 @@ function LeadDetail({ leadId }: { leadId: Id<"leads"> }) {
         <ConvertClientModal
           leadId={leadId}
           onClose={() => setModal(null)}
-          onDone={(r) => setNotice(`Converted: client ${r.clientCode} with contract ${r.contractCode}. Client pages arrive in Phase 3.`)}
+          onDone={(r) => setNotice(`Converted: client ${r.clientCode} with contract ${r.contractCode}. Open it from Clients.`)}
         />
       )}
     </>

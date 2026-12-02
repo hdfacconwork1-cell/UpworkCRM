@@ -106,6 +106,7 @@ export async function audit(
     before?: unknown;
     after?: unknown;
     reason?: string;
+    clientId?: Id<"clients">;
   },
 ) {
   await ctx.db.insert("auditEvents", {

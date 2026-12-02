@@ -107,3 +107,72 @@ export const RELATIONSHIP = opts([
 
 export const STAGE_ORDER = LEAD_STAGE.list.map((s) => s.value);
 export const FOLLOW_UP_TARGET = 3; // per stage — a target, not a cap
+
+// ── Delivery & contracts (Phase 3) ─────────────────────────────────────────
+
+export const CLIENT_STATUS = opts([
+  { value: "trial", label: "Trial", tone: "amber" },
+  { value: "active", label: "Active", tone: "green" },
+  { value: "on_hold", label: "On hold", tone: "gray" },
+  { value: "inactive", label: "Inactive", tone: "gray" },
+  { value: "ended", label: "Ended", tone: "red" },
+] as const);
+
+export const CONTRACT_STATUS = opts([
+  { value: "initial_planning", label: "Initial planning", tone: "blue" },
+  { value: "active", label: "Active", tone: "green" },
+  { value: "paused", label: "Paused", tone: "amber" },
+  { value: "ended", label: "Ended", tone: "gray" },
+] as const);
+
+export const CONTRACT_BILLING = opts([
+  { value: "fixed", label: "Fixed price", tone: "gray" },
+  { value: "hourly", label: "Hourly", tone: "blue" },
+] as const);
+
+export const TRIAL_OUTCOME = opts([
+  { value: "pending", label: "Trial pending", tone: "amber" },
+  { value: "approved", label: "Trial approved", tone: "green" },
+  { value: "rejected", label: "Trial rejected", tone: "red" },
+] as const);
+
+export const PROJECT_STAGE = opts([
+  { value: "pm_handoff", label: "PM handoff", tone: "blue" },
+  { value: "waiting_assets", label: "Waiting for assets", tone: "amber" },
+  { value: "production", label: "In production", tone: "purple" },
+  { value: "client_review", label: "Client review", tone: "blue" },
+  { value: "revisions", label: "Revisions", tone: "amber" },
+  { value: "completed", label: "Completed", tone: "green" },
+] as const);
+
+export const DELIVERABLE_STAGE = opts([
+  { value: "awaiting_assets", label: "Awaiting assets", tone: "amber" },
+  { value: "ready", label: "Ready to start", tone: "blue" },
+  { value: "in_production", label: "In production", tone: "purple" },
+  { value: "internal_qa", label: "Internal QA", tone: "blue" },
+  { value: "client_review", label: "Client review", tone: "blue" },
+  { value: "revisions", label: "Revisions", tone: "amber" },
+  { value: "completed", label: "Completed", tone: "green" },
+  { value: "cancelled", label: "Cancelled", tone: "gray" },
+] as const);
+
+export const READINESS = opts([
+  { value: "not_started", label: "Not started", tone: "gray" },
+  { value: "awaiting_assets", label: "Awaiting client assets", tone: "amber" },
+  { value: "in_production", label: "In production", tone: "purple" },
+  { value: "ready_to_submit", label: "Ready to submit", tone: "blue" },
+  { value: "delivered", label: "Delivered", tone: "green" },
+] as const);
+
+export const RELIABILITY = opts([
+  { value: "secure", label: "Secure", tone: "green" },
+  { value: "estimated", label: "Estimated", tone: "blue" },
+  { value: "at_risk", label: "At risk", tone: "red" },
+  { value: "cancelled", label: "Cancelled", tone: "gray" },
+] as const);
+
+export const PRIORITY = opts([
+  { value: "normal", label: "Normal", tone: "gray" },
+  { value: "high", label: "High", tone: "amber" },
+  { value: "urgent", label: "Urgent", tone: "red" },
+] as const);

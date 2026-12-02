@@ -121,6 +121,45 @@ export const relationshipValidator = v.union(
   v.literal("bulk"),
 );
 
+export const contractStatusValidator = v.union(
+  v.literal("initial_planning"),
+  v.literal("active"),
+  v.literal("paused"),
+  v.literal("ended"),
+);
+export const clientStatusValidator = v.union(
+  v.literal("trial"),
+  v.literal("active"),
+  v.literal("on_hold"),
+  v.literal("inactive"),
+  v.literal("ended"),
+);
+export const projectStageValidator = v.union(
+  v.literal("pm_handoff"),
+  v.literal("waiting_assets"),
+  v.literal("production"),
+  v.literal("client_review"),
+  v.literal("revisions"),
+  v.literal("completed"),
+);
+export const deliverableStageValidator = v.union(
+  v.literal("awaiting_assets"),
+  v.literal("ready"),
+  v.literal("in_production"),
+  v.literal("internal_qa"),
+  v.literal("client_review"),
+  v.literal("revisions"),
+  v.literal("completed"),
+  v.literal("cancelled"),
+);
+export const readinessValidator = v.union(
+  v.literal("not_started"),
+  v.literal("awaiting_assets"),
+  v.literal("in_production"),
+  v.literal("ready_to_submit"),
+  v.literal("delivered"),
+);
+
 // The five approved Upwork client statistics (SRS §5.2). Money in cents.
 export const clientStatsValidator = v.object({
   location: v.optional(v.string()),
@@ -254,6 +293,20 @@ export default defineSchema({
     ),
     firstEngagementAt: v.number(),
     notes: v.optional(v.string()),
+    // Contact & profile (Client Details page)
+    contact: v.optional(
+      v.object({
+        email: v.optional(v.string()),
+        phone: v.optional(v.string()),
+        whatsapp: v.optional(v.string()),
+        linkedin: v.optional(v.string()),
+        website: v.optional(v.string()),
+        youtube: v.optional(v.string()),
+        timezone: v.optional(v.string()),
+        preferredChannel: v.optional(v.string()),
+      }),
+    ),
+    pmId: v.optional(v.id("users")), // account PM
   })
     .index("by_lead", ["leadId"])
     .index("by_profile", ["profileId"]),
@@ -269,14 +322,92 @@ export default defineSchema({
     hourlyRateCents: v.optional(v.number()), // hourly
     expectedThisMonthCents: v.optional(v.number()), // forecast, not earnings
     startAt: v.number(),
-    status: v.union(
-      v.literal("initial_planning"),
-      v.literal("active"),
-      v.literal("paused"),
-      v.literal("ended"),
-    ),
+    status: contractStatusValidator,
     createdBy: v.id("users"),
+    scope: v.optional(v.string()),
+    deadlineAt: v.optional(v.number()),
+    upworkContractUrl: v.optional(v.string()),
+    // Trials only: outcome decides whether the post-trial opportunity is lost.
+    trialOutcome: v.optional(
+      v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected")),
+    ),
+    // Ending a contract (SRS §4.6). Earned money is untouched; only future plans stop.
+    endedAt: v.optional(v.number()),
+    endKind: v.optional(v.union(v.literal("completed"), v.literal("terminated"))),
+    endReason: v.optional(v.string()),
   }).index("by_client", ["clientId"]),
+
+  // Work orders. Several projects may share one Upwork contract.
+  projects: defineTable({
+    code: v.string(), // PRJ-2026-0142
+    clientId: v.id("clients"),
+    contractId: v.id("contracts"),
+    profileId: v.id("upworkProfiles"), // copied from the client for scoping
+    title: v.string(),
+    scope: v.optional(v.string()),
+    stage: projectStageValidator,
+    priority: v.union(v.literal("normal"), v.literal("high"), v.literal("urgent")),
+    pmId: v.optional(v.id("users")),
+    productionLeadId: v.optional(v.id("users")),
+    leadEditorId: v.optional(v.id("users")),
+    startAt: v.optional(v.number()),
+    dueAt: v.optional(v.number()),
+    trelloUrl: v.optional(v.string()),
+    driveUrl: v.optional(v.string()),
+    footageUrl: v.optional(v.string()),
+    revisionsIncluded: v.optional(v.number()),
+    revisionRound: v.number(),
+    latestFeedback: v.optional(v.string()),
+    feedbackAt: v.optional(v.number()),
+    blocker: v.optional(v.string()), // at-risk / escalation reason
+    forecastUpdatedAt: v.number(), // stale-forecast flag source
+    createdBy: v.id("users"),
+  })
+    .index("by_client", ["clientId"])
+    .index("by_contract", ["contractId"])
+    .index("by_profile", ["profileId"]),
+
+  deliverables: defineTable({
+    projectId: v.id("projects"),
+    title: v.string(),
+    spec: v.optional(v.string()), // e.g. "Vertical 9:16 + cover"
+    editorId: v.optional(v.id("users")),
+    assetsReceived: v.boolean(),
+    stage: deliverableStageValidator,
+    dueAt: v.optional(v.number()),
+    milestoneId: v.optional(v.id("milestones")),
+    position: v.number(),
+  })
+    .index("by_project", ["projectId", "position"])
+    .index("by_editor", ["editorId"]),
+
+  // Fixed-price billing plan. Money stages (funded, in review, released,
+  // available) come only from verified finance events in Phase 4.
+  milestones: defineTable({
+    code: v.string(), // MS-2026-0001
+    contractId: v.id("contracts"),
+    projectId: v.optional(v.id("projects")),
+    title: v.string(),
+    amountCents: v.number(),
+    position: v.number(),
+    readiness: readinessValidator,
+    pmTargetSubmitAt: v.optional(v.number()),
+    cancelledAt: v.optional(v.number()),
+    cancelReason: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    forecastUpdatedAt: v.number(),
+  }).index("by_contract", ["contractId", "position"]),
+
+  // Hourly billing: Monday–Sunday UTC weeks. No escrow stage.
+  hourlyWeeks: defineTable({
+    contractId: v.id("contracts"),
+    weekStart: v.number(), // Monday 00:00 UTC
+    minutes: v.number(),
+    rateCents: v.number(),
+    amountCents: v.number(),
+    notes: v.optional(v.string()),
+    loggedBy: v.id("users"),
+  }).index("by_contract", ["contractId", "weekStart"]),
 
   // Team members. A user signs in by picking their name and entering a PIN.
   users: defineTable({
@@ -346,7 +477,9 @@ export default defineSchema({
     before: v.optional(v.any()),
     after: v.optional(v.any()),
     reason: v.optional(v.string()),
+    clientId: v.optional(v.id("clients")), // for a client's activity feed
   })
     .index("by_at", ["at"])
-    .index("by_entity", ["entityType", "entityId", "at"]),
+    .index("by_entity", ["entityType", "entityId", "at"])
+    .index("by_client", ["clientId", "at"]),
 });
