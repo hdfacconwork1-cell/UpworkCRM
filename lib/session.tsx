@@ -1,0 +1,126 @@
+"use client";
+
+import { ConvexError } from "convex/values";
+import {
+  useMutation,
+  useQuery,
+} from "convex/react";
+import type {
+  FunctionArgs,
+  FunctionReference,
+  FunctionReturnType,
+} from "convex/server";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { api } from "@/convex/_generated/api";
+import type { Capability } from "@/convex/lib/permissions";
+
+const STORAGE_KEY = "upwork-crm.session";
+
+type Me = NonNullable<FunctionReturnType<typeof api.auth.me>>;
+
+type SessionState = {
+  /** undefined while reading storage, null when signed out */
+  token: string | null | undefined;
+  me: Me | null | undefined;
+  setToken: (token: string | null) => void;
+  signOut: () => Promise<void>;
+  can: (cap: Capability) => boolean;
+};
+
+const SessionContext = createContext<SessionState | null>(null);
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [token, setTokenState] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    setTokenState(window.localStorage.getItem(STORAGE_KEY));
+  }, []);
+
+  const setToken = useCallback((next: string | null) => {
+    if (next) window.localStorage.setItem(STORAGE_KEY, next);
+    else window.localStorage.removeItem(STORAGE_KEY);
+    setTokenState(next);
+  }, []);
+
+  const me = useQuery(api.auth.me, token ? { sessionToken: token } : "skip");
+  const signOutMutation = useMutation(api.auth.signOut);
+
+  // Expired, revoked or suspended: forget the token and show sign-in.
+  useEffect(() => {
+    if (token && me === null) setToken(null);
+  }, [token, me, setToken]);
+
+  const signOut = useCallback(async () => {
+    if (token) await signOutMutation({ sessionToken: token }).catch(() => {});
+    setToken(null);
+  }, [token, signOutMutation, setToken]);
+
+  const value = useMemo<SessionState>(() => {
+    const caps = new Set(me?.capabilities ?? []);
+    return {
+      token,
+      me: token === null ? null : me,
+      setToken,
+      signOut,
+      can: (cap) => caps.has(cap),
+    };
+  }, [token, me, setToken, signOut]);
+
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}
+
+export function useSession() {
+  const ctx = useContext(SessionContext);
+  if (!ctx) throw new Error("useSession must be used inside SessionProvider");
+  return ctx;
+}
+
+/** The signed-in user. Only use below the auth gate. */
+export function useMe(): Me {
+  const { me } = useSession();
+  if (!me) throw new Error("useMe used while signed out");
+  return me;
+}
+
+type SessionArgs<F extends FunctionReference<any>> = Omit<
+  FunctionArgs<F>,
+  "sessionToken"
+>;
+
+/** useQuery that adds the session token automatically. */
+export function useApiQuery<F extends FunctionReference<"query">>(
+  fn: F,
+  args: SessionArgs<F> | "skip",
+): FunctionReturnType<F> | undefined {
+  const { token } = useSession();
+  return useQuery(
+    fn,
+    (args === "skip" || !token ? "skip" : { ...args, sessionToken: token }) as any,
+  );
+}
+
+/** useMutation that adds the session token automatically. */
+export function useApiMutation<F extends FunctionReference<"mutation">>(fn: F) {
+  const { token } = useSession();
+  const mutate = useMutation(fn);
+  return useCallback(
+    (args: SessionArgs<F>): Promise<FunctionReturnType<F>> =>
+      mutate({ ...args, sessionToken: token ?? "" } as any),
+    [mutate, token],
+  );
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ConvexError) {
+    return typeof error.data === "string" ? error.data : "Something went wrong.";
+  }
+  return "Something went wrong. Please try again.";
+}
