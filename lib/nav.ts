@@ -54,7 +54,7 @@ export const NAV: NavSection[] = [
   {
     title: "Finance",
     items: [
-      { href: "/finance", label: "Financial Dashboard", icon: Wallet, cap: "finance.read", screenId: "PAGE-FINANCE-DASHBOARD-01", phase: 5 },
+      { href: "/finance", label: "Financial Dashboard", icon: Wallet, cap: "finance.read", screenId: "PAGE-FINANCE-DASHBOARD-01", phase: 4 },
       { href: "/finance/transactions", label: "Transactions & Expenses", icon: Receipt, cap: "finance.read", screenId: "PAGE-FINANCE-TRANSACTIONS-01", phase: 4 },
     ],
   },

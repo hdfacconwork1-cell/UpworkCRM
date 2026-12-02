@@ -16,6 +16,7 @@ import {
   type MilestoneRow,
 } from "@/components/delivery/ClientModals";
 import { ProjectFormModal } from "@/components/delivery/ProjectModals";
+import { RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
 import { RequireCap } from "@/components/RequireCap";
 import { Badge, Button, Card, cn, EmptyState, formatDateTime, Loading, PageHeader, Stat } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
@@ -26,6 +27,9 @@ import {
   CONTRACT_BILLING,
   CONTRACT_STATUS,
   ENGAGEMENT,
+  EXPENSE_CATEGORY,
+  FINANCE_KIND,
+  REFUND_STATUS,
   PROJECT_STAGE,
   READINESS,
   RELATIONSHIP,
@@ -81,7 +85,7 @@ function ClientDetails({ clientId }: { clientId: Id<"clients"> }) {
         <Stat label="Status" value={<Badge tone={CLIENT_STATUS.tone(c.status)}>{CLIENT_STATUS.label(c.status)}</Badge>} />
         <Stat label="Expected this month" value={money(detail.totals.expectedThisMonthCents)} hint="Forecast, not earnings" />
         <Stat label="At risk" value={money(detail.totals.atRiskCents)} hint="Excluded from expected" />
-        <Stat label="Planned billing" value={money(detail.totals.plannedCents)} hint="Milestones + logged hours" />
+        <Stat label="Released (verified)" value={money(detail.releasedCents)} hint="Gross, from the Upwork ledger" />
       </div>
 
       <div className="mb-4 flex gap-1 border-b border-slate-200">
@@ -473,22 +477,121 @@ function WeekTable({ contract, detail, onAction }: { contract: ContractRow; deta
 }
 
 function Activity({ detail }: { detail: ClientDetail }) {
+  const fin = useApiQuery(api.finance.clientFinance, { clientId: detail.client._id });
+  const [requesting, setRequesting] = useState(false);
+  const [resolving, setResolving] = useState<{ _id: Id<"refundCases">; code: string; requestedCents: number } | null>(null);
   return (
     <div className="grid gap-4 lg:grid-cols-3">
-      <Card title="Verified finance" className="self-start">
-        <div className="space-y-3 px-4 py-4 text-sm">
-          {["Funded / in escrow", "In review", "Pending (security hold)", "Available", "Withdrawn"].map((k) => (
-            <div key={k} className="flex justify-between">
-              <span className="text-slate-500">{k}</span>
-              <span className="text-slate-400">—</span>
-            </div>
-          ))}
-          <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            These come only from Finance-verified Upwork transactions, which arrive with the ledger in Phase 4. PM forecasts never fill
-            them.
-          </p>
-        </div>
+      <div className="space-y-4 self-start">
+      <Card title="Verified finance">
+        {!fin ? (
+          <Loading />
+        ) : (
+          <div className="space-y-2 px-4 py-4 text-sm">
+            {(
+              [
+                ["Funded / in escrow", fin.summary.escrowCents],
+                ["In client review", fin.summary.inReviewCents],
+                ["Pending (security hold)", fin.summary.pendingCents],
+                ["Cleared to available", fin.summary.clearedCents],
+                ["Released (gross, after refunds)", fin.summary.releasedCents],
+                ["Confirmed refunds", fin.summary.refundedCents],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k} className="flex justify-between">
+                <span className="text-slate-500">{k}</span>
+                <span className="font-medium text-slate-800">{money(v)}</span>
+              </div>
+            ))}
+            <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+              From Finance-verified Upwork events only{fin.summary.lastEventAt ? `, last updated ${formatDateTime(fin.summary.lastEventAt)}` : ""}.
+              Withdrawals are pooled per Upwork profile, so they show on the Finance pages.
+            </p>
+          </div>
+        )}
       </Card>
+      <Card
+        title="Refund cases"
+        actions={
+          fin?.canRequestRefund && (
+            <Button size="sm" onClick={() => setRequesting(true)}>
+              Record request
+            </Button>
+          )
+        }
+      >
+        {!fin ? (
+          <Loading />
+        ) : fin.refundCases.length === 0 ? (
+          <EmptyState>No refund requests.</EmptyState>
+        ) : (
+          <ul className="divide-y divide-slate-100 text-sm">
+            {fin.refundCases.map((r) => (
+              <li key={r._id} className="px-4 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">
+                    {r.code} · {money(r.requestedCents)}
+                  </span>
+                  <Badge tone={REFUND_STATUS.tone(r.status)}>{REFUND_STATUS.label(r.status)}</Badge>
+                </div>
+                <div className="text-xs text-slate-500">{r.reason}</div>
+                {fin.canResolveRefund && r.status === "requested" && (
+                  <Button size="sm" variant="ghost" className="mt-1" onClick={() => setResolving(r)}>
+                    Resolve
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {fin && fin.openRefundCents > 0 && (
+          <p className="border-t border-slate-100 px-4 py-2 text-xs text-amber-800">
+            {money(fin.openRefundCents)} requested — a risk only until Upwork confirms a refund.
+          </p>
+        )}
+      </Card>
+      </div>
+      {fin?.seesLedger && fin.events.length > 0 && (
+        <Card title="Verified Upwork events" className="lg:col-span-2">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Event</th>
+                <th>Contract / milestone</th>
+                <th className="text-right">Amount</th>
+                <th>Upwork ref</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fin.events.map((e) => (
+                <tr key={e._id}>
+                  <td>
+                    {formatDay(e.effectiveAt)}
+                    <div className="font-mono text-[11px] text-slate-500">{e.code}</div>
+                  </td>
+                  <td>
+                    <Badge tone={e.category ? EXPENSE_CATEGORY.tone(e.category) : FINANCE_KIND.tone(e.kind)}>
+                      {e.category ? EXPENSE_CATEGORY.label(e.category) : FINANCE_KIND.label(e.kind)}
+                    </Badge>
+                    {e.reversesCode && <div className="text-[11px] text-red-600">Reverses {e.reversesCode}</div>}
+                  </td>
+                  <td className="text-xs">{[e.contractCode, e.milestoneCode].filter(Boolean).join(" · ") || "—"}</td>
+                  <td className={cn("text-right font-medium", e.reversesId && "text-red-600")}>
+                    {e.reversesId ? "−" : ""}
+                    {money(e.amountCents)}
+                  </td>
+                  <td className="font-mono text-xs">{e.sourceRef ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {requesting && (
+        <RequestRefundModal clientId={detail.client._id} contracts={detail.contracts} onClose={() => setRequesting(false)} />
+      )}
+      {resolving && <ResolveRefundModal refundCase={resolving} onClose={() => setResolving(null)} />}
       <Card title="Activity" className="lg:col-span-2">
         {detail.activity.length === 0 ? (
           <EmptyState>No activity yet.</EmptyState>

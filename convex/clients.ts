@@ -13,6 +13,7 @@ import {
   type ContractForecast,
 } from "./lib/delivery";
 import { authedMutation, authedQuery } from "./lib/functions";
+import { periodTotals, poolsOf } from "./lib/ledger";
 import { loadScoped, snapshotOpportunity, validateMoney, validateUrl } from "./lib/sales";
 import {
   clientStatusValidator,
@@ -190,6 +191,11 @@ export const list = authedQuery({
           engagement: latest?.engagement,
           expectedThisMonthCents: sum((f) => f.expectedThisMonthCents),
           atRiskCents: sum((f) => f.atRiskCents),
+          ...(() => {
+            const t = periodTotals(plans.flatMap((p) => p.ledger));
+            const pools = poolsOf(plans.flatMap((p) => p.ledger));
+            return { releasedCents: t.releasedCents - t.refundedAfterReleaseCents, inReviewCents: pools.review, pendingCents: pools.pending };
+          })(),
           hasManualForecast: plans.some((p) => p.forecast.source === "manual"),
         };
       }),
@@ -250,6 +256,7 @@ export const get = authedQuery({
         const plan = await contractPlan(ctx, k);
         return {
           ...k,
+          ledger: plan.ledger,
           forecast: plan.forecast,
           milestones: plan.milestones.map((m) => ({ ...m, ...milestoneForecast(m) })),
           weeks: plan.weeks
@@ -279,7 +286,8 @@ export const get = authedQuery({
             opportunity: lead.opportunity,
           }
         : null,
-      contracts: contractRows,
+      // Raw ledger events stay server-side; finance.clientFinance serves them to Finance.
+      contracts: contractRows.map(({ ledger: _ledger, ...k }) => k),
       projects: projects.map((p) => ({
         _id: p._id,
         code: p.code,
@@ -292,6 +300,10 @@ export const get = authedQuery({
       })),
       activity,
       totals,
+      releasedCents: (() => {
+        const t = periodTotals(contractRows.flatMap((k) => k.ledger));
+        return t.releasedCents - t.refundedAfterReleaseCents;
+      })(),
       canWrite: ctx.viewer.can("clients.write"),
       canPlan: canPlanBilling(ctx.viewer),
     };

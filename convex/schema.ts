@@ -160,6 +160,48 @@ export const readinessValidator = v.union(
   v.literal("delivered"),
 );
 
+// ── Verified ledger (Phase 4) ──────────────────────────────────────────────
+// Money moves between stages. "Outside" (client, Upwork, vendors) is no stage.
+export const moneyStageValidator = v.union(
+  v.literal("escrow"),
+  v.literal("review"),
+  v.literal("pending"),
+  v.literal("available"),
+  v.literal("bank"),
+);
+export const financeKindValidator = v.union(
+  v.literal("funded"), // client funds a milestone → escrow
+  v.literal("submitted"), // escrow → in review
+  v.literal("hourly_invoiced"), // hourly week invoiced → in review
+  v.literal("released"), // escrow / review / direct → pending hold (gross earnings)
+  v.literal("cleared"), // pending → available
+  v.literal("refund"), // confirmed refund out of a stage
+  v.literal("withdrawal"), // available → bank
+  v.literal("expense"), // Upwork-related charge
+  v.literal("opening_balance"), // reconciled starting balance
+);
+export const expenseCategoryValidator = v.union(
+  v.literal("service_fee"),
+  v.literal("connects_purchase"),
+  v.literal("subscription"),
+  v.literal("vat"),
+  v.literal("withdrawal_fee"),
+  v.literal("other_upwork"),
+);
+export const refundCaseStatusValidator = v.union(
+  v.literal("requested"),
+  v.literal("declined"),
+  v.literal("settled"),
+);
+export const importRowStatusValidator = v.union(
+  v.literal("matched"),
+  v.literal("unmatched"),
+  v.literal("duplicate"),
+  v.literal("invalid"),
+  v.literal("approved"),
+  v.literal("rejected"),
+);
+
 // The five approved Upwork client statistics (SRS §5.2). Money in cents.
 export const clientStatsValidator = v.object({
   location: v.optional(v.string()),
@@ -463,6 +505,106 @@ export default defineSchema({
   })
     .index("by_profile", ["profileId", "startAt"])
     .index("by_user", ["userId"]),
+
+  // Append-only verified journal. Corrections are reversing events, never edits.
+  financialEvents: defineTable({
+    code: v.string(), // FIN-2026-0001
+    kind: financeKindValidator,
+    category: v.optional(expenseCategoryValidator), // expenses only
+    profileId: v.id("upworkProfiles"),
+    clientId: v.optional(v.id("clients")),
+    contractId: v.optional(v.id("contracts")),
+    milestoneId: v.optional(v.id("milestones")),
+    hourlyWeekId: v.optional(v.id("hourlyWeeks")),
+    relatedEventId: v.optional(v.id("financialEvents")), // e.g. the release a clearing/fee belongs to
+    refundCaseId: v.optional(v.id("refundCases")),
+    fromStage: v.optional(moneyStageValidator),
+    toStage: v.optional(moneyStageValidator),
+    amountCents: v.number(), // USD, always positive; direction comes from the stages
+    currency: v.string(), // original currency, e.g. USD
+    originalAmount: v.optional(v.number()), // in original currency (minor units)
+    fxRate: v.optional(v.number()), // transaction-time rate to USD
+    connectsQty: v.optional(v.number()), // Connects purchases
+    effectiveAt: v.number(), // when it happened on Upwork (UTC)
+    postedAt: v.number(), // when recorded here
+    sourceRef: v.optional(v.string()), // Upwork transaction / reference ID
+    importBatchId: v.optional(v.id("importBatches")),
+    evidence: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    reversesId: v.optional(v.id("financialEvents")),
+    reason: v.optional(v.string()), // required on reversals
+    createdBy: v.id("users"),
+  })
+    .index("by_profile", ["profileId", "effectiveAt"])
+    .index("by_source", ["profileId", "sourceRef"])
+    .index("by_client", ["clientId", "effectiveAt"])
+    .index("by_contract", ["contractId"])
+    .index("by_milestone", ["milestoneId"])
+    .index("by_related", ["relatedEventId"])
+    .index("by_reverses", ["reversesId"])
+    .index("by_effective", ["effectiveAt"]),
+
+  // A refund request is a risk indicator only; cash changes when it settles.
+  refundCases: defineTable({
+    code: v.string(), // RFD-2026-0001
+    clientId: v.id("clients"),
+    contractId: v.optional(v.id("contracts")),
+    profileId: v.id("upworkProfiles"),
+    requestedCents: v.number(),
+    reason: v.string(),
+    status: refundCaseStatusValidator,
+    requestedAt: v.number(),
+    requestedBy: v.id("users"),
+    resolvedAt: v.optional(v.number()),
+    resolvedBy: v.optional(v.id("users")),
+    resolution: v.optional(v.string()),
+    settledEventId: v.optional(v.id("financialEvents")),
+  })
+    .index("by_client", ["clientId"])
+    .index("by_status", ["status"]),
+
+  importBatches: defineTable({
+    code: v.string(), // IMP-2026-0001
+    profileId: v.id("upworkProfiles"),
+    fileName: v.string(),
+    fileHash: v.string(), // SHA-256 of the uploaded file
+    importedBy: v.id("users"),
+    importedAt: v.number(),
+    rowCount: v.number(),
+    duplicateFile: v.boolean(), // same file seen before for this profile
+  })
+    .index("by_profile", ["profileId", "importedAt"])
+    .index("by_hash", ["profileId", "fileHash"]),
+
+  // Staged CSV rows. They never affect balances until approved.
+  importRows: defineTable({
+    batchId: v.id("importBatches"),
+    profileId: v.id("upworkProfiles"),
+    line: v.number(),
+    raw: v.any(),
+    sourceRef: v.optional(v.string()),
+    date: v.optional(v.number()),
+    upworkType: v.optional(v.string()),
+    description: v.optional(v.string()),
+    amountCents: v.optional(v.number()), // signed, as in the file
+    currency: v.optional(v.string()),
+    status: importRowStatusValidator,
+    problem: v.optional(v.string()),
+    // Proposed posting, editable by Finance before approval.
+    kind: v.optional(financeKindValidator),
+    category: v.optional(expenseCategoryValidator),
+    fromStage: v.optional(moneyStageValidator),
+    clientId: v.optional(v.id("clients")),
+    contractId: v.optional(v.id("contracts")),
+    milestoneId: v.optional(v.id("milestones")),
+    eventId: v.optional(v.id("financialEvents")),
+    reviewedBy: v.optional(v.id("users")),
+    reviewedAt: v.optional(v.number()),
+    rejectReason: v.optional(v.string()),
+  })
+    .index("by_batch", ["batchId", "line"])
+    .index("by_source", ["profileId", "sourceRef"])
+    .index("by_status", ["status"]),
 
   // Append-only. Never patched or deleted from the app.
   auditEvents: defineTable({

@@ -36,7 +36,7 @@ function ClientList() {
   const exportCsv = () =>
     data &&
     downloadCsv("clients.csv", [
-      ["Client ID", "Name", "Company", "Status", "Profile", "Seller", "PM", "Contracts", "Expected this month (USD)", "At risk (USD)"],
+      ["Client ID", "Name", "Company", "Status", "Profile", "Seller", "PM", "Contracts", "Expected this month (USD)", "At risk (USD)", "Released (USD)"],
       ...data.rows.map((r) => [
         r.code,
         r.name,
@@ -48,6 +48,7 @@ function ClientList() {
         r.contractCount,
         r.expectedThisMonthCents / 100,
         r.atRiskCents / 100,
+        r.releasedCents / 100,
       ]),
     ]);
 
@@ -75,8 +76,8 @@ function ClientList() {
       <FilterPanel
         footer={
           <span>
-            Released, in-review and available amounts come from the verified Upwork ledger (Phase 4). Nothing here is
-            earnings.
+            Released, in-review and pending come only from the Finance-verified Upwork ledger. Expected and at-risk are PM
+            forecasts, never earnings.
           </span>
         }
       >
@@ -108,7 +109,7 @@ function ClientList() {
                   <th>Contracts</th>
                   <th className="text-right">Expected this month</th>
                   <th className="text-right">At risk</th>
-                  <th>Released / available</th>
+                  <th>Released (verified)</th>
                   <th />
                 </tr>
               </thead>
@@ -147,8 +148,15 @@ function ClientList() {
                       {r.hasManualForecast && <div className="text-[11px] font-normal text-slate-400">manual estimate</div>}
                     </td>
                     <td className="text-right">{r.atRiskCents ? <span className="font-medium text-red-600">{money(r.atRiskCents)}</span> : "—"}</td>
-                    <td className="text-xs text-slate-400" title="Arrives with the verified ledger in Phase 4">
-                      —
+                    <td>
+                      <div className="font-medium">{money(r.releasedCents)}</div>
+                      {(r.inReviewCents > 0 || r.pendingCents > 0) && (
+                        <div className="text-[11px] text-slate-500">
+                          {r.inReviewCents > 0 && `${money(r.inReviewCents)} in review`}
+                          {r.inReviewCents > 0 && r.pendingCents > 0 && " · "}
+                          {r.pendingCents > 0 && `${money(r.pendingCents)} pending`}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <Link href={`/clients/${r._id}`} className="text-slate-400 hover:text-brand-700" aria-label="Open client">

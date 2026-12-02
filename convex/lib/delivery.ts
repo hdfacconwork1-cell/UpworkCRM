@@ -3,16 +3,16 @@ import type { QueryCtx } from "../_generated/server";
 import { fail, profileScope, type Viewer } from "./core";
 import { AGENCY_WIDE_ROLES } from "./permissions";
 
-export const DAY_MS = 24 * 60 * 60 * 1000;
+import { milestoneMoney, projectedClearAt } from "./ledger";
+import {
+  DAY_MS,
+  FIXED_REVIEW_DAYS,
+  HOURLY_AVAILABLE_AFTER_DAYS,
+  SECURITY_HOLD_DAYS,
+  STALE_FORECAST_DAYS,
+} from "./timing";
 
-// Upwork timing defaults (SRS §4.3). Configurable in Phase 6; platform
-// confirmations from the verified ledger always override these forecasts.
-export const FIXED_REVIEW_DAYS = 14;
-export const SECURITY_HOLD_DAYS = 5;
-// Hourly: Mon–Sun UTC week → invoiced Monday → review to Friday → available
-// the following Wednesday = week start + 16 days.
-export const HOURLY_AVAILABLE_AFTER_DAYS = 16;
-export const STALE_FORECAST_DAYS = 14;
+export { DAY_MS, FIXED_REVIEW_DAYS, HOURLY_AVAILABLE_AFTER_DAYS, SECURITY_HOLD_DAYS, STALE_FORECAST_DAYS };
 
 export function utcDay(ms: number) {
   const d = new Date(ms);
@@ -145,6 +145,7 @@ export function contractForecast(
   milestones: Doc<"milestones">[],
   weeks: Doc<"hourlyWeeks">[],
   now = Date.now(),
+  ledger: Doc<"financialEvents">[] = [],
 ): ContractForecast {
   const { start, end } = monthBounds(now);
   const live = milestones.filter((m) => !m.cancelledAt);
@@ -162,21 +163,32 @@ export function contractForecast(
   let expected = 0;
   let atRisk = 0;
   let staleCount = 0;
+  const today = utcDay(now);
   if (contract.billing === "fixed") {
     for (const m of live) {
+      // Platform-confirmed releases override the PM forecast (SRS §4.3).
+      const money = milestoneMoney(ledger.filter((e) => e.milestoneId === m._id));
+      if (money.releasedCents > 0 && money.lastReleaseAt) {
+        const clearAt = projectedClearAt(money.lastReleaseAt);
+        if (clearAt >= today && clearAt >= start && clearAt <= end) expected += money.releasedCents;
+      }
+      const remaining = m.amountCents - money.releasedCents;
+      if (remaining <= 0) continue;
       const f = milestoneForecast(m, now);
       if (f.stale) staleCount++;
       if (f.reliability === "at_risk") {
         // Undated or slipping work is risk regardless of month.
-        if (!f.expectedAvailableAt || f.expectedAvailableAt <= end) atRisk += m.amountCents;
+        if (!f.expectedAvailableAt || f.expectedAvailableAt <= end) atRisk += remaining;
         continue;
       }
       if (f.expectedAvailableAt && f.expectedAvailableAt >= start && f.expectedAvailableAt <= end) {
-        expected += m.amountCents;
+        expected += remaining;
       }
     }
   } else {
+    const billedWeeks = new Set(ledger.filter((e) => e.hourlyWeekId && !e.reversesId).map((e) => e.hourlyWeekId));
     for (const w of weeks) {
+      if (billedWeeks.has(w._id)) continue; // confirmed on Upwork; the ledger carries it now
       const at = hourlyAvailableAt(w.weekStart);
       if (at >= start && at <= end) expected += w.amountCents;
     }
@@ -205,7 +217,11 @@ export async function contractPlan(ctx: QueryCtx, contract: Doc<"contracts">) {
     .query("hourlyWeeks")
     .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
     .collect();
-  return { milestones, weeks, forecast: contractForecast(contract, milestones, weeks) };
+  const ledger = await ctx.db
+    .query("financialEvents")
+    .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
+    .collect();
+  return { milestones, weeks, ledger, forecast: contractForecast(contract, milestones, weeks, Date.now(), ledger) };
 }
 
 export async function userNames(ctx: QueryCtx, ids: (Id<"users"> | undefined)[]) {

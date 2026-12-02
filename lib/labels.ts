@@ -176,3 +176,49 @@ export const PRIORITY = opts([
   { value: "high", label: "High", tone: "amber" },
   { value: "urgent", label: "Urgent", tone: "red" },
 ] as const);
+
+// ── Verified ledger (Phase 4) ──────────────────────────────────────────────
+
+export const FINANCE_KIND = opts([
+  { value: "funded", label: "Escrow funded", tone: "blue" },
+  { value: "submitted", label: "Submitted for review", tone: "purple" },
+  { value: "hourly_invoiced", label: "Hourly invoiced", tone: "purple" },
+  { value: "released", label: "Released (pending hold)", tone: "amber" },
+  { value: "cleared", label: "Now available", tone: "green" },
+  { value: "refund", label: "Refund", tone: "red" },
+  { value: "withdrawal", label: "Withdrawal to bank", tone: "gray" },
+  { value: "expense", label: "Upwork expense", tone: "red" },
+  { value: "opening_balance", label: "Opening balance", tone: "gray" },
+] as const);
+
+export const EXPENSE_CATEGORY = opts([
+  { value: "service_fee", label: "Upwork service fee", tone: "gray" },
+  { value: "connects_purchase", label: "Connects purchase", tone: "blue" },
+  { value: "subscription", label: "Subscription / membership", tone: "purple" },
+  { value: "vat", label: "VAT / tax", tone: "amber" },
+  { value: "withdrawal_fee", label: "Withdrawal / transfer fee", tone: "gray" },
+  { value: "other_upwork", label: "Other Upwork charge", tone: "gray" },
+] as const);
+
+export const MONEY_STAGE = opts([
+  { value: "escrow", label: "Escrow (funded)", tone: "blue" },
+  { value: "review", label: "In review", tone: "purple" },
+  { value: "pending", label: "Pending hold", tone: "amber" },
+  { value: "available", label: "Available", tone: "green" },
+  { value: "bank", label: "Bank", tone: "gray" },
+] as const);
+
+export const IMPORT_ROW_STATUS = opts([
+  { value: "matched", label: "Matched — ready", tone: "blue" },
+  { value: "unmatched", label: "Needs matching", tone: "amber" },
+  { value: "duplicate", label: "Duplicate", tone: "gray" },
+  { value: "invalid", label: "Invalid", tone: "red" },
+  { value: "approved", label: "Posted", tone: "green" },
+  { value: "rejected", label: "Rejected", tone: "gray" },
+] as const);
+
+export const REFUND_STATUS = opts([
+  { value: "requested", label: "Requested — risk", tone: "amber" },
+  { value: "declined", label: "Declined", tone: "gray" },
+  { value: "settled", label: "Refund confirmed", tone: "red" },
+] as const);
