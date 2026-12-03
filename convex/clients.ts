@@ -5,7 +5,6 @@ import { audit, fail, nextCode, profileScope } from "./lib/core";
 import {
   canPlanBilling,
   contractPlan,
-  hourlyAvailableAt,
   loadClient,
   loadContract,
   milestoneForecast,
@@ -13,7 +12,7 @@ import {
   userNames,
   type ContractForecast,
 } from "./lib/delivery";
-import { contractMoney, ratesOf, termsAt } from "./lib/contracts";
+import { contractMoney, milestoneState, profilePaidOut, ratesOf, termsAt, weekState } from "./lib/contracts";
 import { authedMutation, authedQuery } from "./lib/functions";
 import { periodTotals, poolsOf } from "./lib/ledger";
 import { loadScoped, snapshotOpportunity, validateMoney, validateUrl } from "./lib/sales";
@@ -255,22 +254,43 @@ export const get = authedQuery({
       ...projects.flatMap((p) => [p.pmId, p.leadEditorId]),
     ]);
 
+    const now = Date.now();
+    const paid = await profilePaidOut(ctx, client.profileId);
+    const seesLedger = ctx.viewer.can("finance.read");
     const contractRows = await Promise.all(
       contracts.map(async (k) => {
         const plan = await contractPlan(ctx, k);
-        const terms = k.billing === "hourly" ? termsAt(k, await ratesOf(ctx, k._id), mondayOf(Date.now())) : undefined;
+        const terms = k.billing === "hourly" ? termsAt(k, await ratesOf(ctx, k._id), mondayOf(now)) : undefined;
+        const money = contractMoney(plan.ledger, paid);
+        const milestones = plan.milestones
+          .sort((a, b) => a.position - b.position)
+          .map((m) => ({ ...m, ...milestoneForecast(m, now, plan.timing), money: milestoneState(m, plan.ledger, paid) }));
+        const weeks = plan.weeks
+          .sort((a, b) => b.weekStart - a.weekStart)
+          .map((w) => ({ ...w, billableMinutes: w.billableMinutes ?? w.minutes, state: weekState(w, plan.ledger, now, plan.timing, paid) }));
+        const live = milestones.filter((m) => !m.cancelledAt);
+        const plannedCents = live.reduce((t, m) => t + m.amountCents, 0);
+        // Contract value: the agreed price, or what's been planned/logged when that's higher.
+        const valueCents =
+          k.billing === "fixed" ? Math.max(k.agreedValueCents ?? 0, plannedCents) : weeks.reduce((t, w) => t + w.amountCents, 0);
+        // Outstanding: work agreed or logged that hasn't been released yet. Ended contracts
+        // keep only what was delivered (cancelled scope is no longer owed).
+        const outstandingCents =
+          k.billing === "fixed"
+            ? k.status === "ended"
+              ? live.reduce((t, m) => t + m.money.remainingCents, 0)
+              : Math.max(0, valueCents - money.releasedCents)
+            : weeks.reduce((t, w) => t + Math.max(0, w.amountCents - w.state.releasedCents), 0);
         return {
           ...k,
           currentRateCents: terms?.rateCents,
           currentLimitMinutes: terms?.limitMinutes,
-          money: contractMoney(plan.ledger),
-          itemCount: k.billing === "fixed" ? plan.milestones.filter((m) => !m.cancelledAt).length : plan.weeks.length,
+          money: { ...money, valueCents, outstandingCents },
+          itemCount: k.billing === "fixed" ? live.length : weeks.length,
           ledger: plan.ledger,
           forecast: plan.forecast,
-          milestones: plan.milestones.map((m) => ({ ...m, ...milestoneForecast(m, Date.now(), plan.timing) })),
-          weeks: plan.weeks
-            .sort((a, b) => b.weekStart - a.weekStart)
-            .map((w) => ({ ...w, expectedAvailableAt: hourlyAvailableAt(w.weekStart, plan.timing) })),
+          milestones,
+          weeks,
         };
       }),
     );
@@ -295,8 +315,51 @@ export const get = authedQuery({
             opportunity: lead.opportunity,
           }
         : null,
-      // Raw ledger events stay server-side; finance.clientFinance serves them to Finance.
-      contracts: contractRows.map(({ ledger: _ledger, ...k }) => ({ ...k, ownerName: name(k.ownerId ?? client.pmId) })),
+      // Raw ledger events go only to Finance roles; others see the derived stages.
+      contracts: contractRows.map(({ ledger, ...k }) => ({
+        ...k,
+        ownerName: name(k.ownerId ?? client.pmId),
+        transactions: seesLedger
+          ? ledger
+              .sort((a, b) => b.effectiveAt - a.effectiveAt || b.postedAt - a.postedAt)
+              .map((e) => ({
+                _id: e._id,
+                code: e.code,
+                kind: e.kind,
+                category: e.category,
+                amountCents: e.amountCents,
+                effectiveAt: e.effectiveAt,
+                sourceRef: e.sourceRef,
+                reversal: Boolean(e.reversesId),
+                item: e.milestoneId
+                  ? k.milestones.find((m) => m._id === e.milestoneId)?.title
+                  : e.hourlyWeekId
+                    ? `Week of ${new Date(k.weeks.find((w) => w._id === e.hourlyWeekId)?.weekStart ?? 0).toISOString().slice(0, 10)}`
+                    : undefined,
+              }))
+          : [],
+      })),
+      // One summary for the whole client, summed from the same per-contract figures.
+      summary: contractRows.reduce(
+        (t, k) => ({
+          earnedCents: t.earnedCents + k.money.earnedCents,
+          inEscrowCents: t.inEscrowCents + k.money.inEscrowCents,
+          inReviewCents: t.inReviewCents + k.money.inReviewCents,
+          pendingCents: t.pendingCents + k.money.pendingCents,
+          availableCents: t.availableCents + k.money.availableCents,
+          paidOutCents: t.paidOutCents + k.money.paidOutCents,
+          outstandingCents: t.outstandingCents + k.money.outstandingCents,
+          refundedCents: t.refundedCents + k.money.refundedCents,
+          feesCents: t.feesCents + k.money.feesCents,
+          fixedEarnedCents: t.fixedEarnedCents + (k.billing === "fixed" ? k.money.earnedCents : 0),
+          hourlyEarnedCents: t.hourlyEarnedCents + (k.billing === "hourly" ? k.money.earnedCents : 0),
+        }),
+        {
+          earnedCents: 0, inEscrowCents: 0, inReviewCents: 0, pendingCents: 0, availableCents: 0, paidOutCents: 0,
+          outstandingCents: 0, refundedCents: 0, feesCents: 0, fixedEarnedCents: 0, hourlyEarnedCents: 0,
+        },
+      ),
+      seesLedger,
       projects: projects.map((p) => ({
         _id: p._id,
         code: p.code,

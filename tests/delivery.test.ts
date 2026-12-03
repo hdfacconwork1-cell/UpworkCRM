@@ -84,7 +84,7 @@ describe("Milestone forecast (SRS §4.3)", () => {
     const c = (await t.query(api.clients.get, { sessionToken: owner, clientId })).contracts[0]!;
     expect(c.weeks).toHaveLength(1);
     expect(c.weeks[0]!.amountCents).toBe(15000);
-    expect(c.weeks[0]!.expectedAvailableAt).toBe(r.weekStart + 16 * D);
+    expect(c.weeks[0]!.state.expectedAvailableAt).toBe(r.weekStart + 16 * D);
     expect(await err(t.mutation(api.billing.logHourlyWeek, { sessionToken: pm.token, contractId, weekOf: today() + 10 * D, minutes: 60 }))).toMatch(/future/);
   });
 });

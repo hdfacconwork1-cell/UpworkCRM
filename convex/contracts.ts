@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { audit, fail, type Viewer } from "./lib/core";
-import { assertWeekEditable, contractMoney, milestoneState, ratesOf, rollupWeek, termsAt, weekAmount, weekRow, weekState } from "./lib/contracts";
+import { assertWeekEditable, contractMoney, milestoneState, profilePaidOut, ratesOf, rollupWeek, termsAt, weekAmount, weekRow, weekState } from "./lib/contracts";
 import { canPlanBilling, contractPlan, DAY_MS, loadContract, milestoneForecast, mondayOf, userNames, utcDay } from "./lib/delivery";
 import { authedMutation, authedQuery } from "./lib/functions";
 import { DEFAULT_TIMING } from "./lib/timing";
@@ -27,6 +27,7 @@ export const detail = authedQuery({
     const now = Date.now();
     const plan = await contractPlan(ctx, contract);
     const { ledger, timing } = plan;
+    const paid = await profilePaidOut(ctx, client.profileId);
     const rates = (await ratesOf(ctx, contractId)).sort((a, b) => b.effectiveFrom - a.effectiveFrom);
     const projects = await ctx.db.query("projects").withIndex("by_contract", (q) => q.eq("contractId", contractId)).collect();
     const refundCases = (await ctx.db.query("refundCases").withIndex("by_client", (q) => q.eq("clientId", client._id)).collect()).filter(
@@ -60,7 +61,7 @@ export const detail = authedQuery({
       .map((m) => ({
         ...m,
         ...milestoneForecast(m, now, timing),
-        money: milestoneState(m, ledger),
+        money: milestoneState(m, ledger, paid),
         activity: (milestoneActivity.get(m._id) ?? []).sort((a, b) => b.at - a.at).map((a) => ({ ...a, byName: name(a.by) })),
         revisions: (milestoneActivity.get(m._id) ?? []).filter((a) => a.kind === "revision_requested").length,
       }));
@@ -70,7 +71,7 @@ export const detail = authedQuery({
       .map((w) => ({
         ...w,
         billableMinutes: w.billableMinutes ?? w.minutes,
-        state: weekState(w, ledger, now, timing),
+        state: weekState(w, ledger, now, timing, paid),
         entries: entries
           .filter((e) => e.weekStart === w.weekStart)
           .sort((a, b) => a.workDate - b.workDate)
@@ -98,7 +99,7 @@ export const detail = authedQuery({
       if (m.money.remainingCents > 0 && m.expectedAvailableAt && m.reliability !== "at_risk") upcoming.push({ at: m.expectedAvailableAt, amountCents: m.money.remainingCents, label: m.title, actual: false });
     }
     for (const w of weeks) {
-      if (w.state.status === "available") continue;
+      if (w.state.status === "available" || w.state.status === "paid") continue;
       upcoming.push({ at: w.state.expectedAvailableAt, amountCents: w.state.releasedCents > 0 ? w.state.releasedCents - w.state.clearedCents : w.amountCents, label: `Week of ${iso(w.weekStart)}`, actual: w.state.expectedIsActual });
     }
     upcoming.sort((a, b) => a.at - b.at);
@@ -116,7 +117,7 @@ export const detail = authedQuery({
       client: { _id: client._id, code: client.code, name: client.name, status: client.status, pmName: name(client.pmId), sellerName: name(client.sellerId), profileId: client.profileId },
       terms: contract.billing === "hourly" ? termsAt(contract, rates, mondayOf(now)) : undefined,
       rates: rates.map((r) => ({ ...r, setByName: name(r.setBy) })),
-      money: contractMoney(ledger),
+      money: contractMoney(ledger, paid),
       forecast: plan.forecast,
       nextPayment: upcoming.find((u) => u.at >= today) ?? upcoming[upcoming.length - 1],
       milestones,

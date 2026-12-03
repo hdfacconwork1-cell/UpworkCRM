@@ -28,6 +28,7 @@ import {
   FINANCE_KIND,
   FUNDING,
   MILESTONE_ACTIVITY,
+  MILESTONE_STATUS,
   PROJECT_STAGE,
   READINESS,
   REFUND_STATUS,
@@ -82,7 +83,7 @@ function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
       .filter((m) => !m.cancelledAt && (m.submittedAt || m.approvedAt || m.readiness === "delivered") && m.money.remainingCents > 0)
       .map((m) => `${m.code}: ${money(m.money.remainingCents)} delivered but not yet released`),
     ...d.milestones.filter((m) => m.money.inEscrowCents > 0 && !m.submittedAt).map((m) => `${m.code}: ${money(m.money.inEscrowCents)} still in escrow`),
-    ...d.weeks.filter((w) => w.state.status !== "available" && w.amountCents > 0).map((w) => `Week of ${formatDay(w.weekStart)}: ${WEEK_STATUS.label(w.state.status)}`),
+    ...d.weeks.filter((w) => w.state.status !== "available" && w.state.status !== "paid" && w.amountCents > 0).map((w) => `Week of ${formatDay(w.weekStart)}: ${WEEK_STATUS.label(w.state.status)}`),
     ...(d.money.pendingCents > 0 ? [`${money(d.money.pendingCents)} released but still in the security hold`] : []),
   ];
 
@@ -328,8 +329,11 @@ function MoneyList({ d }: { d: Detail }) {
     ["Released (running total)", m.releasedCents],
     ["Pending (security hold)", m.pendingCents],
     ["Cleared to available", m.clearedCents],
+    ["Still in the Upwork balance", m.availableCents],
+    ["Paid out to bank", m.paidOutCents],
     ["Refunded", m.refundedCents, "text-red-700"],
     ["Upwork fees on this contract", m.feesCents, "text-slate-600"],
+    ["Earnings (released − refunds)", m.earnedCents],
     ["Net after fees and refunds", m.netCents],
   ];
   return (
@@ -386,7 +390,7 @@ function Milestones({ d }: { d: Detail }) {
                 <th>Milestone</th>
                 <th>Dates</th>
                 <th className="text-right">Amount</th>
-                <th>Funding</th>
+                <th>Status</th>
                 <th>Delivery</th>
                 <th className="text-right">Released</th>
                 <th className="text-right">Pending / available</th>
@@ -423,8 +427,11 @@ function Milestones({ d }: { d: Detail }) {
                           <Badge tone="gray">Cancelled</Badge>
                         ) : (
                           <>
-                            <Badge tone={FUNDING.tone(s.funding)}>{FUNDING.label(s.funding)}</Badge>
-                            {s.fundedCents > 0 && <div className="mt-0.5 text-[11px] text-slate-500">{money(s.fundedCents)} funded</div>}
+                            <Badge tone={MILESTONE_STATUS.tone(s.status)}>{MILESTONE_STATUS.label(s.status)}</Badge>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              {FUNDING.label(s.funding)}
+                              {s.fundedCents > 0 && ` · ${money(s.fundedCents)}`}
+                            </div>
                           </>
                         )}
                       </td>
@@ -451,6 +458,7 @@ function Milestones({ d }: { d: Detail }) {
                       </td>
                       <td className="text-right text-xs">
                         {money(s.pendingCents)} / {money(s.availableCents)}
+                        {s.paidCents > 0 && <div className="text-[11px] text-slate-500">{money(s.paidCents)} paid out</div>}
                       </td>
                       <td className="text-right font-medium">{cancelled ? "—" : money(s.remainingCents)}</td>
                       <td className="text-xs">
@@ -728,12 +736,12 @@ function Timesheets({ d }: { d: Detail }) {
                     <td className="text-xs">
                       <Badge tone={WEEK_STATUS.tone(w.state.status)}>{WEEK_STATUS.label(w.state.status)}</Badge>
                       <div className="mt-0.5 text-slate-500">
-                        {w.state.status === "available" ? "Cleared" : `${w.state.expectedIsActual ? "" : "Est. "}${formatDay(w.state.expectedAvailableAt)}`}
+                        {w.state.status === "available" || w.state.status === "paid" ? `Cleared${w.state.paidCents ? ` · ${money(w.state.paidCents)} paid out` : ""}` : `${w.state.expectedIsActual ? "" : "Est. "}${formatDay(w.state.expectedAvailableAt)}`}
                       </div>
                       {w.state.refs.length > 0 && <div className="font-mono text-[10px] text-slate-400">{w.state.refs.join(", ")}</div>}
                     </td>
                   </tr>
-                  {d.can.finance && w.state.status !== "draft" && w.state.status !== "available" && (
+                  {d.can.finance && w.state.status !== "draft" && w.state.status !== "available" && w.state.status !== "paid" && (
                     <tr className="border-t-0">
                       <td colSpan={4} className="pt-0">
                         <div className="flex flex-wrap gap-1">

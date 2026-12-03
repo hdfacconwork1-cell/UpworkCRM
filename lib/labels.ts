@@ -122,19 +122,34 @@ export const CONTRACT_STATUS = opts([
   { value: "initial_planning", label: "Draft", tone: "blue" },
   { value: "active", label: "Active", tone: "green" },
   { value: "paused", label: "Paused", tone: "amber" },
-  { value: "ended", label: "Closed", tone: "gray" },
+  { value: "ended", label: "Ended", tone: "gray" },
 ] as const);
 
 /** Closed contracts show how they ended. */
 export const contractStatusLabel = (k: { status: "initial_planning" | "active" | "paused" | "ended"; endKind?: "completed" | "terminated" }) =>
-  k.status === "ended" ? (k.endKind === "terminated" ? "Ended early" : "Completed") : CONTRACT_STATUS.label(k.status);
+  k.status === "ended" ? (k.endKind === "terminated" ? "Ended early" : "Ended · completed") : CONTRACT_STATUS.label(k.status);
 
+// Upwork's hourly cycle. "Logged" is a finished week Finance hasn't confirmed yet:
+// on Upwork it is already in the Monday–Friday review window.
 export const WEEK_STATUS = opts([
-  { value: "draft", label: "Draft (week in progress)", tone: "gray" },
-  { value: "logged", label: "Logged", tone: "blue" },
-  { value: "in_review", label: "In client review", tone: "purple" },
-  { value: "pending", label: "Pending (security hold)", tone: "amber" },
+  { value: "draft", label: "Work in progress", tone: "gray" },
+  { value: "logged", label: "In review (unconfirmed)", tone: "purple" },
+  { value: "in_review", label: "In review", tone: "purple" },
+  { value: "pending", label: "Pending", tone: "amber" },
   { value: "available", label: "Available", tone: "green" },
+  { value: "paid", label: "Paid", tone: "gray" },
+] as const);
+
+// Upwork's milestone cycle: the furthest stage the money has reached.
+export const MILESTONE_STATUS = opts([
+  { value: "unfunded", label: "Unfunded", tone: "gray" },
+  { value: "funded", label: "Funded", tone: "blue" },
+  { value: "submitted", label: "Submitted", tone: "purple" },
+  { value: "in_review", label: "In review", tone: "purple" },
+  { value: "released", label: "Released", tone: "green" },
+  { value: "paid", label: "Paid", tone: "gray" },
+  { value: "refunded", label: "Refunded", tone: "red" },
+  { value: "cancelled", label: "Cancelled", tone: "gray" },
 ] as const);
 
 export const FUNDING = opts([

@@ -21,6 +21,12 @@ Newest first. Each entry records the context, the decision and its consequences.
 - Decision: Complete / End records the closure date, reason, delivered and cancelled scope, unsettled items, rating and feedback. It cancels only milestones with no submission, approval or delivery. Delivered work and logged weeks stay forecast until the ledger settles them. Ended contracts stay in the forecast for that reason.
 - Consequence: a requested refund is a risk until Finance confirms it. The remaining client opportunity becomes Lost or At risk, which affects potential only and is never an accounting loss.
 
+**Client page shows every contract's payment history, Upwork-style.**
+- Context: a client's whole contract and payment history should be readable on one page.
+- Decision: the Contracts tab shows a financial summary for the client, then one expandable panel per contract. Fixed-price panels list milestones with an Upwork status (Unfunded, Funded, Submitted, In review, Released, Paid, Refunded). Hourly panels list weeks (Work in progress, In review, Pending, Available, Paid). Finance roles also see each contract's verified transactions.
+- Earnings are defined once: released minus refunds of released money, the same figure Finance and Reports use. The client summary is the sum of its contracts. Fees are shown separately.
+- "Paid" means withdrawn to the bank. Upwork withdrawals are pooled per profile, so the CRM matches them against cleared money oldest first. This is a display status only: it posts nothing and never changes earnings.
+
 **Paused means "not expected yet".**
 - Decision: while a contract is paused, no hours can be logged from the pause date, and work not yet submitted is reported as at risk.
 

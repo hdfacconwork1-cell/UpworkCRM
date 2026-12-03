@@ -302,3 +302,92 @@ describe("Permission boundaries", () => {
     expect(h.some((e) => e.reason === "Scope extended to 3 videos")).toBe(true);
   });
 });
+
+describe("Client page contracts overview (Upwork-style)", () => {
+  test("milestone status follows the money: unfunded → funded → submitted → in review → released → paid, or refunded", async () => {
+    const { t, owner, pm, clientId, milestone, rec } = await world();
+    const m1 = await milestone("Episode 1", 40000);
+    const m2 = await milestone("Episode 2", 20000);
+    const status = async (id: Id<"milestones">) =>
+      (await t.query(api.clients.get, { sessionToken: owner, clientId })).contracts.flatMap((k) => k.milestones).find((m) => m._id === id)!.money.status;
+    expect(await status(m1)).toBe("unfunded");
+    await rec({ kind: "funded", milestoneId: m1, amountCents: 40000, effectiveAt: today() - 20 * D });
+    expect(await status(m1)).toBe("funded");
+    await t.mutation(api.contracts.logMilestone, { sessionToken: pm.token, milestoneId: m1, kind: "submitted", at: today() - 19 * D });
+    expect(await status(m1)).toBe("submitted");
+    await rec({ kind: "submitted", milestoneId: m1, amountCents: 40000, effectiveAt: today() - 19 * D });
+    expect(await status(m1)).toBe("in_review");
+    const rel = await rec({ kind: "released", milestoneId: m1, stage: "review", amountCents: 40000, effectiveAt: today() - 15 * D });
+    expect(await status(m1)).toBe("released");
+    await rec({ kind: "cleared", relatedEventId: rel.eventId, amountCents: 40000, effectiveAt: today() - 10 * D });
+    expect(await status(m1)).toBe("released"); // available, not yet withdrawn
+    await rec({ kind: "withdrawal", amountCents: 40000, effectiveAt: today() - 5 * D });
+    expect(await status(m1)).toBe("paid");
+
+    await rec({ kind: "released", milestoneId: m2, amountCents: 20000, effectiveAt: today() - 4 * D });
+    await rec({ kind: "refund", clientId, milestoneId: m2, stage: "pending", amountCents: 20000, effectiveAt: today() - 2 * D } as never);
+    expect(await status(m2)).toBe("refunded");
+  });
+
+  test("hourly weeks reach Paid once withdrawals cover them, oldest first", async () => {
+    const { t, owner, clientId, hourlyId, detail, entry, rec } = await world();
+    const w1 = mondayOf(today() - 35 * D);
+    const w2 = w1 + 7 * D;
+    await entry(hourlyId, w1, 120); // $60
+    await entry(hourlyId, w2, 60); // $30
+    const weeks = (await detail(hourlyId)).weeks;
+    for (const [w, amount, at] of [[weeks.find((x) => x.weekStart === w1)!, 6000, w1 + 14 * D], [weeks.find((x) => x.weekStart === w2)!, 3000, w2 + 14 * D]] as const) {
+      const rel = await rec({ kind: "released", contractId: hourlyId, hourlyWeekId: w._id, amountCents: amount, effectiveAt: at });
+      await rec({ kind: "cleared", relatedEventId: rel.eventId, amountCents: amount, effectiveAt: at + 5 * D });
+    }
+    await rec({ kind: "withdrawal", amountCents: 6000, effectiveAt: today() });
+    const k = (await t.query(api.clients.get, { sessionToken: owner, clientId })).contracts.find((c) => c._id === hourlyId)!;
+    const byStart = new Map(k.weeks.map((w) => [w.weekStart, w.state.status]));
+    expect(byStart.get(w1)).toBe("paid");
+    expect(byStart.get(w2)).toBe("available");
+    expect(k.money).toMatchObject({ earnedCents: 9000, paidOutCents: 6000, availableCents: 3000, outstandingCents: 0 });
+  });
+
+  test("client summary is the sum of its contracts, matches Finance, and withdrawals never change earnings", async () => {
+    const { t, owner, fin, clientId, fixedId, hourlyId, detail, milestone, entry, rec } = await world();
+    const m1 = await milestone("Episode 1", 50000);
+    await milestone("Episode 2", 30000);
+    const rel = await rec({ kind: "released", milestoneId: m1, amountCents: 50000, feeCents: 5000, effectiveAt: today() - 12 * D });
+    await rec({ kind: "cleared", relatedEventId: rel.eventId, amountCents: 45000, effectiveAt: today() - 7 * D });
+    await entry(hourlyId, mondayOf(today() - 21 * D), 120);
+    const weekId = (await detail(hourlyId)).weeks[0]!._id;
+    await rec({ kind: "released", contractId: hourlyId, hourlyWeekId: weekId, amountCents: 6000, effectiveAt: today() - 3 * D });
+
+    const before = await t.query(api.clients.get, { sessionToken: owner, clientId });
+    const sum = before.summary;
+    expect(sum.earnedCents).toBe(56000);
+    expect(sum).toMatchObject({ fixedEarnedCents: 50000, hourlyEarnedCents: 6000, feesCents: 5000 });
+    expect(sum.earnedCents).toBe(before.contracts.reduce((s, k) => s + k.money.earnedCents, 0));
+    expect(sum.earnedCents).toBe(before.releasedCents);
+    // Fixed: $1,000 agreed, $500 released → $500 outstanding. Hourly week fully released → $0.
+    expect(before.contracts.find((k) => k._id === fixedId)!.money).toMatchObject({ valueCents: 100000, outstandingCents: 50000 });
+    expect(before.contracts.find((k) => k._id === hourlyId)!.money.outstandingCents).toBe(0);
+    expect(sum.pendingCents).toBe(6000);
+
+    const dash = await t.query(api.finance.dashboard, { sessionToken: fin.token, from: today() - 60 * D, to: today(), clientId });
+    expect(dash.kpis.earnedCents).toBe(sum.earnedCents);
+
+    await rec({ kind: "withdrawal", amountCents: 45000, effectiveAt: today() });
+    const after = (await t.query(api.clients.get, { sessionToken: owner, clientId })).summary;
+    expect(after.earnedCents).toBe(sum.earnedCents);
+    expect(after.paidOutCents).toBe(45000);
+    expect(after.availableCents).toBe(0);
+  });
+
+  test("transaction history is visible to Finance roles only", async () => {
+    const { t, owner, bidder, clientId, milestone, rec } = await world();
+    const m1 = await milestone("Episode 1", 50000);
+    await rec({ kind: "released", milestoneId: m1, amountCents: 50000 });
+    const asOwner = await t.query(api.clients.get, { sessionToken: owner, clientId });
+    expect(asOwner.contracts.flatMap((k) => k.transactions).length).toBeGreaterThan(0);
+    const asBidder = await t.query(api.clients.get, { sessionToken: bidder.token, clientId });
+    expect(asBidder.seesLedger).toBe(false);
+    expect(asBidder.contracts.flatMap((k) => k.transactions)).toEqual([]);
+    expect(asBidder.summary.earnedCents).toBe(50000);
+  });
+});
