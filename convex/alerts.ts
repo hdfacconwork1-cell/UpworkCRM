@@ -58,11 +58,11 @@ export const mine = authedQuery({
         const stale = mineP.filter((p) => now - p.forecastUpdatedAt > timing.staleDays * DAY_MS);
         const beyond = mineP.filter((p) => p.revisionsIncluded !== undefined && p.revisionRound > p.revisionsIncluded);
         const blocked = mineP.filter((p) => p.blocker);
-        if (overdue.length) alerts.push({ id: "pm-overdue", severity: "critical", area: "Delivery", title: `${overdue.length} project(s) past due`, detail: overdue.slice(0, 3).map((p) => p.title).join(", "), href: "/projects" });
-        if (waiting.length) alerts.push({ id: "pm-assets", severity: "warning", area: "Delivery", title: `${waiting.length} project(s) waiting for client footage`, href: "/projects" });
-        if (blocked.length) alerts.push({ id: "pm-blocked", severity: "warning", area: "Delivery", title: `${blocked.length} project(s) blocked`, detail: blocked.slice(0, 2).map((p) => p.blocker).join(" · "), href: "/projects" });
-        if (stale.length) alerts.push({ id: "pm-stale", severity: "info", area: "Delivery", title: `${stale.length} project forecast(s) not updated in ${timing.staleDays} days`, href: "/projects" });
-        if (beyond.length) alerts.push({ id: "pm-revisions", severity: "info", area: "Delivery", title: `${beyond.length} project(s) beyond included revisions`, href: "/projects" });
+        if (overdue.length) alerts.push({ id: "pm-overdue", severity: "critical", area: "Delivery", title: `${overdue.length} project(s) past due`, detail: overdue.slice(0, 3).map((p) => p.title).join(", "), href: "/pm" });
+        if (waiting.length) alerts.push({ id: "pm-assets", severity: "warning", area: "Delivery", title: `${waiting.length} project(s) waiting for client footage`, href: "/pm" });
+        if (blocked.length) alerts.push({ id: "pm-blocked", severity: "warning", area: "Delivery", title: `${blocked.length} project(s) blocked`, detail: blocked.slice(0, 2).map((p) => p.blocker).join(" · "), href: "/pm" });
+        if (stale.length) alerts.push({ id: "pm-stale", severity: "info", area: "Delivery", title: `${stale.length} project forecast(s) not updated in ${timing.staleDays} days`, href: "/pm" });
+        if (beyond.length) alerts.push({ id: "pm-revisions", severity: "info", area: "Delivery", title: `${beyond.length} project(s) beyond included revisions`, href: "/pm" });
         // Billing that can't move: at-risk milestones on contracts this PM looks after.
         if (canManageProjects(v) && v.can("clients.read")) {
           let risky = 0;

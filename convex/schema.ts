@@ -135,12 +135,14 @@ export const clientStatusValidator = v.union(
   v.literal("ended"),
 );
 export const projectStageValidator = v.union(
+  v.literal("planning"),
   v.literal("pm_handoff"),
   v.literal("waiting_assets"),
   v.literal("production"),
   v.literal("client_review"),
   v.literal("revisions"),
   v.literal("completed"),
+  v.literal("on_hold"),
 );
 export const deliverableStageValidator = v.union(
   v.literal("awaiting_assets"),
@@ -413,11 +415,17 @@ export default defineSchema({
     feedbackAt: v.optional(v.number()),
     blocker: v.optional(v.string()), // at-risk / escalation reason
     forecastUpdatedAt: v.number(), // stale-forecast flag source
+    // PM Workspace: the one next step the PM owns, and stage timestamps.
+    nextAction: v.optional(v.string()),
+    nextActionDueAt: v.optional(v.number()),
+    waitingSince: v.optional(v.number()), // set on entering "waiting on client"
+    completedAt: v.optional(v.number()), // set on completion, cleared if reopened
     createdBy: v.id("users"),
   })
     .index("by_client", ["clientId"])
     .index("by_contract", ["contractId"])
-    .index("by_profile", ["profileId"]),
+    .index("by_profile", ["profileId"])
+    .index("by_pm", ["pmId"]),
 
   deliverables: defineTable({
     projectId: v.id("projects"),

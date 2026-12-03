@@ -181,7 +181,7 @@ describe("Projects and editor restrictions", () => {
     const { projectId } = await addProject(t, pm.token, contractId, { dueAt: today() - 2 * D, startAt: today() - 10 * D });
     await t.mutation(api.projects.setStage, { sessionToken: pm.token, projectId, stage: "waiting_assets" });
     const board = await t.query(api.projects.board, { sessionToken: pm.token });
-    expect(board.rows[0]!.risks).toEqual(["Waiting for client assets", "Past due date"]);
+    expect(board.rows[0]!.risks).toEqual(["Waiting on client", "Past due date"]);
     expect(board.kpis.atRisk).toBe(1);
   });
 });

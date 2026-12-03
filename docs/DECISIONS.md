@@ -2,6 +2,23 @@
 
 Newest first. Each entry records the context, the decision and its consequences.
 
+## 2026-12 · PM Workspace addition
+
+**One page over the existing records.**
+- Context: PMs need one daily view of clients, projects, deadlines, blockers and editors.
+- Decision: `/pm` reads the existing client, project and deliverable records. It adds only PM-owned fields to projects: next action and its due date, plus timestamps for "waiting since" and "completed at".
+- Consequence: each change made from the page is one audited `project.*` event with before and after values. Ticking off a next action clears the field, but its text stays in the history.
+
+**Stages and priorities follow the handoff's wording.**
+- Decision: added two new stages, *Planning* and *On hold*. Existing stages now display as PM, Waiting on client, In production, Feedback, In revision and Completed. Stored priority values are unchanged and display as High (urgent), Medium (high) and Low (normal).
+- Consequence: no data migration was needed.
+
+**Access.**
+- Decision: PMs see their own work by default, and can filter only within the profiles they're scoped to. Owner, BUH and Admin see every PM; Admin can view but not edit. Editors keep the Projects board and can't open this page.
+
+**Date range.**
+- Decision: completed work is filtered by completion date. Open work is shown if it's due by the end of the range. Overdue and undated work always shows, because it still needs doing.
+
 ## 2026-12 · Phase 6: platform hardening
 
 **Timing rules are versioned data.**

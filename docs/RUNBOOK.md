@@ -89,6 +89,12 @@ Run these checks on a non-production deployment that has the demo team loaded. E
   - Balances match each step.
   - Reverse one event.
   - Import a CSV, approve the matched rows and reject a duplicate.
+- **PM Workspace:**
+  - A PM sees only their own projects by default.
+  - Update a row's stage, deadline, editor and next action. The change appears in Audit with before and after values.
+  - Tick a next action off in Today's Priorities.
+  - "Mark waiting on client" moves the row into the Waiting tab.
+  - Owner can switch between PMs; an editor can't open `/pm`.
 - **Reporting:** the bidder dashboard credits the original seller, and targets show against actuals.
 - **Settings:**
   - Change a timing rule effective today. The client forecasts move accordingly.

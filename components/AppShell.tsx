@@ -18,7 +18,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const sections = NAV.map((s) => ({
     ...s,
-    items: s.items.filter((i) => !i.cap || can(i.cap)),
+    items: s.items.filter((i) => (!i.cap || can(i.cap)) && (!i.roles || i.roles.some((r) => me?.roles.includes(r)))),
   })).filter((s) => s.items.length > 0);
 
   // Highlight the most specific match, so /finance/transactions doesn't

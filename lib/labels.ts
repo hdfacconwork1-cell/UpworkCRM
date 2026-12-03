@@ -137,12 +137,14 @@ export const TRIAL_OUTCOME = opts([
 ] as const);
 
 export const PROJECT_STAGE = opts([
-  { value: "pm_handoff", label: "PM handoff", tone: "blue" },
-  { value: "waiting_assets", label: "Waiting for assets", tone: "amber" },
-  { value: "production", label: "In production", tone: "purple" },
-  { value: "client_review", label: "Client review", tone: "blue" },
-  { value: "revisions", label: "Revisions", tone: "amber" },
+  { value: "planning", label: "Planning", tone: "gray" },
+  { value: "pm_handoff", label: "PM", tone: "blue" },
+  { value: "waiting_assets", label: "Waiting on client", tone: "amber" },
+  { value: "production", label: "In production", tone: "green" },
+  { value: "client_review", label: "Feedback", tone: "purple" },
+  { value: "revisions", label: "In revision", tone: "amber" },
   { value: "completed", label: "Completed", tone: "green" },
+  { value: "on_hold", label: "On hold", tone: "red" },
 ] as const);
 
 export const DELIVERABLE_STAGE = opts([
@@ -171,10 +173,11 @@ export const RELIABILITY = opts([
   { value: "cancelled", label: "Cancelled", tone: "gray" },
 ] as const);
 
+// Stored values predate the High/Medium/Low wording of the PM Workspace spec.
 export const PRIORITY = opts([
-  { value: "normal", label: "Normal", tone: "gray" },
-  { value: "high", label: "High", tone: "amber" },
-  { value: "urgent", label: "Urgent", tone: "red" },
+  { value: "urgent", label: "High", tone: "red" },
+  { value: "high", label: "Medium", tone: "amber" },
+  { value: "normal", label: "Low", tone: "gray" },
 ] as const);
 
 // ── Verified ledger (Phase 4) ──────────────────────────────────────────────

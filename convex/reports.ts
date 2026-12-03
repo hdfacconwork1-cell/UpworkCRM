@@ -496,7 +496,7 @@ export const overview = authedQuery({
         followUpsLogged: followUpsLoggedToday,
       },
       pipeline,
-      delivery: ["pm_handoff", "waiting_assets", "production", "client_review", "revisions"].map((stage) => ({ stage, ...(stageCounts.get(stage) ?? { count: 0, overdue: 0, high: 0, waiting: 0 }) })),
+      delivery: ["planning", "pm_handoff", "waiting_assets", "production", "client_review", "revisions", "on_hold"].map((stage) => ({ stage, ...(stageCounts.get(stage) ?? { count: 0, overdue: 0, high: 0, waiting: 0 }) })),
       canSeeFinance: ctx.viewer.can("finance.read"),
       canSeeProjects: ctx.viewer.can("projects.read"),
     };

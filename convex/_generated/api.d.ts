@@ -28,6 +28,7 @@ import type * as lib_reporting from "../lib/reporting.js";
 import type * as lib_sales from "../lib/sales.js";
 import type * as lib_settings from "../lib/settings.js";
 import type * as lib_timing from "../lib/timing.js";
+import type * as pm from "../pm.js";
 import type * as profiles from "../profiles.js";
 import type * as projects from "../projects.js";
 import type * as reports from "../reports.js";
@@ -64,6 +65,7 @@ declare const fullApi: ApiFromModules<{
   "lib/sales": typeof lib_sales;
   "lib/settings": typeof lib_settings;
   "lib/timing": typeof lib_timing;
+  pm: typeof pm;
   profiles: typeof profiles;
   projects: typeof projects;
   reports: typeof reports;

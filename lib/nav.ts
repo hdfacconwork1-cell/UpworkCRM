@@ -2,6 +2,7 @@ import {
   BarChart3,
   Briefcase,
   ClipboardList,
+  ClipboardCheck,
   FileText,
   FolderKanban,
   History,
@@ -16,13 +17,14 @@ import {
   Receipt,
   type LucideIcon,
 } from "lucide-react";
-import type { Capability } from "@/convex/lib/permissions";
+import type { Capability, Role } from "@/convex/lib/permissions";
 
 export type NavItem = {
   href: string;
   label: string;
   icon: LucideIcon;
   cap?: Capability; // hidden when the user lacks this capability
+  roles?: Role[]; // and, if set, unless the user holds one of these roles
   screenId: string;
   phase: number; // build phase (SRS §10) in which the screen goes live
 };
@@ -48,6 +50,7 @@ export const NAV: NavSection[] = [
   {
     title: "Delivery",
     items: [
+      { href: "/pm", label: "PM Workspace", icon: ClipboardCheck, cap: "projects.read", roles: ["owner", "buh", "admin", "pm", "production_lead"], screenId: "PAGE-PM-WORKSPACE-01", phase: 6 },
       { href: "/projects", label: "Projects", icon: FolderKanban, cap: "projects.read", screenId: "PAGE-PROJECT-LIST-01", phase: 3 },
     ],
   },

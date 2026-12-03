@@ -237,3 +237,38 @@ export async function userNames(ctx: QueryCtx, ids: (Id<"users"> | undefined)[])
   docs.forEach((d) => d && map.set(d._id, d.name));
   return (id: Id<"users"> | undefined) => (id ? map.get(id) : undefined);
 }
+
+// ── Project helpers (shared by projects.ts and pm.ts) ──────────────────────
+
+export function requireManager(viewer: Viewer) {
+  viewer.require("projects.write");
+  if (!canManageProjects(viewer)) fail("Only the Owner, BUH, a PM or the Production Lead can change projects.");
+}
+
+// Stage timestamps that travel with a stage change (history stays in the audit trail).
+export function stageFields(project: Doc<"projects">, stage: Doc<"projects">["stage"], now = Date.now()) {
+  if (project.stage === stage) return { stage };
+  return {
+    stage,
+    completedAt: stage === "completed" ? now : undefined,
+    waitingSince: stage === "waiting_assets" ? now : undefined,
+  };
+}
+
+// Why a project needs attention. Empty = on track.
+export function riskReasons(p: Doc<"projects">, staleDays = STALE_FORECAST_DAYS, now = Date.now()) {
+  const reasons: string[] = [];
+  if (p.stage === "completed") return reasons;
+  if (p.blocker) reasons.push(p.blocker);
+  if (p.stage === "waiting_assets") reasons.push("Waiting on client");
+  if (p.stage === "on_hold") reasons.push("On hold");
+  if (p.dueAt && p.dueAt < utcDay(now)) reasons.push("Past due date");
+  if (now - p.forecastUpdatedAt > staleDays * DAY_MS) reasons.push(`Forecast not updated in ${staleDays} days`);
+  return reasons;
+}
+
+export async function assertAssignable(ctx: QueryCtx, id: Id<"users"> | undefined, roles: Doc<"users">["roles"], label: string) {
+  if (!id) return;
+  const u = await ctx.db.get(id);
+  if (!u || u.status !== "active" || !u.roles.some((r) => roles.includes(r))) fail(`Choose an active ${label}.`);
+}

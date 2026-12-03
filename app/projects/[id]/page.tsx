@@ -121,9 +121,9 @@ function ProjectDetails({ projectId }: { projectId: Id<"projects"> }) {
           </dl>
         </Card>
 
-        {(p.scope || p.latestFeedback || p.blocker) && (
+        {(p.scope || p.latestFeedback || p.blocker || p.nextAction) && (
           <Card title="Brief & feedback" className="lg:col-span-3">
-            <div className="grid gap-4 p-4 text-sm md:grid-cols-3">
+            <div className="grid gap-4 p-4 text-sm md:grid-cols-4">
               <div>
                 <div className="text-xs font-semibold text-slate-500">Scope</div>
                 <p className="mt-1 whitespace-pre-wrap text-slate-700">{p.scope ?? "—"}</p>
@@ -135,6 +135,10 @@ function ProjectDetails({ projectId }: { projectId: Id<"projects"> }) {
               <div>
                 <div className="text-xs font-semibold text-slate-500">Blocker</div>
                 <p className="mt-1 text-red-700">{p.blocker ?? "—"}</p>
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-slate-500">PM next action {p.nextActionDueAt && `· by ${formatDay(p.nextActionDueAt)}`}</div>
+                <p className="mt-1 text-slate-700">{p.nextAction ?? "—"}</p>
               </div>
             </div>
           </Card>
