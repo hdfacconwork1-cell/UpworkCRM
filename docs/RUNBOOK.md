@@ -95,6 +95,13 @@ Run these checks on a non-production deployment that has the demo team loaded. E
   - Tick a next action off in Today's Priorities.
   - "Mark waiting on client" moves the row into the Waiting tab.
   - Owner can switch between PMs; an editor can't open `/pm`.
+- **Contracts:**
+  - Add an hourly contract with a weekly limit. Log hours on three days of one week; the week total is capped at the limit.
+  - Record an invoice for that week, then change the rate from the same week. The billed week keeps its old rate, and later weeks use the new one.
+  - On a fixed contract, add two milestones. Partly fund one, then submit it, log a revision, resubmit and record approval. Release it in two parts. The other milestone is unchanged.
+  - Pause the contract: hours from today are refused, and unsubmitted work shows as at risk. Resume it.
+  - End a contract early with a rating and "At risk". Submitted work stays receivable, and the unstarted milestone is cancelled.
+  - The client page's contract totals add up to the Finance dashboard when filtered by that client.
 - **Reporting:** the bidder dashboard credits the original seller, and targets show against actuals.
 - **Settings:**
   - Change a timing rule effective today. The client forecasts move accordingly.

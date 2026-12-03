@@ -37,6 +37,13 @@ export function milestoneForecast(m: Doc<"milestones">, now = Date.now(), t: Tim
     return { expectedAvailableAt: undefined, reliability: "cancelled" as Reliability, reason: "Cancelled", stale: false };
   }
   const stale = now - m.forecastUpdatedAt > t.staleDays * DAY_MS;
+  // Actual delivery events beat the PM's estimate.
+  if (m.approvedAt) {
+    return { expectedAvailableAt: m.approvedAt + t.holdDays * DAY_MS, reliability: "secure" as Reliability, reason: "Client approved — release to be confirmed", stale: false };
+  }
+  if (m.submittedAt) {
+    return { expectedAvailableAt: m.submittedAt + (t.reviewDays + t.holdDays) * DAY_MS, reliability: "secure" as Reliability, reason: "Submitted for payment", stale: false };
+  }
   if (!m.pmTargetSubmitAt) {
     return { expectedAvailableAt: undefined, reliability: "at_risk" as Reliability, reason: "No PM submission date", stale };
   }
@@ -162,9 +169,11 @@ export function contractForecast(
     contract.billing === "fixed" &&
     contract.agreedValueCents !== undefined &&
     plannedTotalCents > contract.agreedValueCents;
-  if (contract.status === "ended") {
-    return { expectedThisMonthCents: 0, atRiskCents: 0, plannedTotalCents, source: "ended", overPlanned, staleCount: 0 };
-  }
+  // Ended: unperformed milestones were cancelled at closure; what remains
+  // (delivered milestones, logged weeks, pending releases) is still receivable.
+  const ended = contract.status === "ended";
+  // Paused: work not yet submitted can't be counted on until it resumes.
+  const paused = contract.status === "paused";
   let expected = 0;
   let atRisk = 0;
   let staleCount = 0;
@@ -180,8 +189,8 @@ export function contractForecast(
       const remaining = m.amountCents - money.releasedCents;
       if (remaining <= 0) continue;
       const f = milestoneForecast(m, now, t);
-      if (f.stale) staleCount++;
-      if (f.reliability === "at_risk") {
+      if (f.stale && !ended) staleCount++;
+      if (f.reliability === "at_risk" || (paused && !m.submittedAt && !m.approvedAt)) {
         // Undated or slipping work is risk regardless of month.
         if (!f.expectedAvailableAt || f.expectedAvailableAt <= end) atRisk += remaining;
         continue;
@@ -199,6 +208,7 @@ export function contractForecast(
     }
   }
   const hasPlan = contract.billing === "fixed" ? live.length > 0 : weeks.length > 0;
+  if (ended) return { expectedThisMonthCents: expected, atRiskCents: atRisk, plannedTotalCents, source: "ended", overPlanned, staleCount };
   if (!hasPlan) {
     const manual = contract.expectedThisMonthCents ?? 0;
     return {

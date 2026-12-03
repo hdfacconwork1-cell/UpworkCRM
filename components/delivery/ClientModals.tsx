@@ -136,40 +136,72 @@ export function ClientProfileModal({ detail, onClose }: { detail: ClientDetail; 
 
 // ── Contract add / edit ────────────────────────────────────────────────────
 
+
+/** The contract fields the add/edit form needs (works for client and contract pages). */
+export type ContractLike = {
+  _id: Id<"contracts">;
+  code: string;
+  title: string;
+  engagement: Engagement;
+  billing: "fixed" | "hourly";
+  relationship: Relationship;
+  agreedValueCents?: number;
+  hourlyRateCents?: number;
+  expectedThisMonthCents?: number;
+  startAt: number;
+  deadlineAt?: number;
+  scope?: string;
+  upworkContractUrl?: string;
+  ownerId?: Id<"users">;
+  weeklyLimitMinutes?: number;
+};
+
+const hoursToMinutes = (s: string) => {
+  if (!s.trim()) return undefined;
+  const h = Number(s);
+  return Number.isFinite(h) && h > 0 ? Math.round(h * 60) : null;
+};
+
+// Compact on purpose: milestones and timesheets are managed on Contract Details.
 export function ContractModal({
   clientId,
   contract,
+  hasBillingItems,
   onClose,
 }: {
   clientId: Id<"clients">;
-  contract?: ContractRow;
+  contract?: ContractLike;
+  hasBillingItems?: boolean; // hourly with hours logged: rate changes go through "Change rate"
   onClose: () => void;
 }) {
   const add = useApiMutation(api.clients.addContract);
   const update = useApiMutation(api.clients.updateContract);
+  const team = useTeam();
+  const [billing, setBilling] = useState<"fixed" | "hourly">(contract?.billing ?? "fixed");
   const [title, setTitle] = useState(contract?.title ?? "");
   const [engagement, setEngagement] = useState<Engagement>(contract?.engagement ?? "actual_contract");
-  const [billing, setBilling] = useState<"fixed" | "hourly">(contract?.billing ?? "fixed");
   const [relationship, setRelationship] = useState<Relationship>(contract?.relationship ?? "one_time");
-  const [status, setStatus] = useState<"initial_planning" | "active" | "paused">(
-    contract && contract.status !== "ended" ? contract.status : "initial_planning",
-  );
   const [agreed, setAgreed] = useState(centsToInput(contract?.agreedValueCents));
   const [hourly, setHourly] = useState(centsToInput(contract?.hourlyRateCents));
+  const [limit, setLimit] = useState(contract?.weeklyLimitMinutes ? String(contract.weeklyLimitMinutes / 60) : "");
   const [expected, setExpected] = useState(centsToInput(contract?.expectedThisMonthCents));
   const [start, setStart] = useState(contract ? msToDay(contract.startAt) : todayIso());
   const [deadline, setDeadline] = useState(msToDay(contract?.deadlineAt));
   const [scope, setScope] = useState(contract?.scope ?? "");
   const [url, setUrl] = useState(contract?.upworkContractUrl ?? "");
+  const [ownerId, setOwnerId] = useState<string>(contract?.ownerId ?? "");
+  const [reason, setReason] = useState("");
   const s = useSubmit();
   const free = engagement === "free_trial";
+  const rateLocked = Boolean(contract && contract.billing === "hourly" && hasBillingItems);
 
   const save = () => {
     const agreedValueCents = parseMoney(agreed);
     const hourlyRateCents = parseMoney(hourly);
     const expectedThisMonthCents = parseMoney(expected);
-    if (agreedValueCents === null || hourlyRateCents === null || expectedThisMonthCents === null)
-      return s.setError("Check the dollar amounts.");
+    const weeklyLimitMinutes = hoursToMinutes(limit);
+    if (agreedValueCents === null || hourlyRateCents === null || expectedThisMonthCents === null) return s.setError("Check the dollar amounts.");
+    if (weeklyLimitMinutes === null) return s.setError("Enter the weekly limit in hours, or leave it blank.");
     const startAt = dayToMs(start);
     if (!startAt) return s.setError("Enter the start date.");
     const fields = {
@@ -179,136 +211,318 @@ export function ContractModal({
       relationship,
       agreedValueCents: billing === "fixed" ? agreedValueCents : undefined,
       hourlyRateCents: billing === "hourly" ? hourlyRateCents : undefined,
+      weeklyLimitMinutes: billing === "hourly" ? weeklyLimitMinutes : undefined,
       expectedThisMonthCents,
       startAt,
       deadlineAt: dayToMs(deadline),
       scope,
       upworkContractUrl: url,
+      ownerId: (ownerId || undefined) as Id<"users"> | undefined,
     };
-    s.run(() => (contract ? update({ contractId: contract._id, status, ...fields }) : add({ clientId, ...fields })), onClose);
+    s.run(() => (contract ? update({ contractId: contract._id, reason: reason || undefined, ...fields }) : add({ clientId, ...fields })), onClose);
   };
+
+  const staff = team.filter((u) => u.status === "active" && u.roles.some((r) => r === "owner" || r === "buh" || r === "pm" || r === "bidder"));
 
   return (
     <Modal
       open
-      width="max-w-3xl"
+      width="max-w-2xl"
       title={contract ? `Edit contract — ${contract.code}` : "Add contract"}
       onClose={onClose}
       footer={<Footer onClose={onClose} onSave={save} busy={s.busy} label={contract ? "Save changes" : "Add contract"} />}
     >
       <FormSection title="Contract">
+        <Field label="Upwork contract type" required hint={contract ? "Locked once milestones or hours exist." : "Upwork has exactly two: fixed price or hourly."}>
+          <Segmented
+            value={billing}
+            onChange={setBilling}
+            options={[
+              { value: "fixed", label: "Fixed price" },
+              { value: "hourly", label: "Hourly" },
+            ]}
+          />
+        </Field>
         <Field label="Contract title" required>
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
         </Field>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Engagement type" required>
+          <Field label="Engagement" required>
             <Segmented value={engagement} onChange={setEngagement} options={ENGAGEMENT.list} />
           </Field>
-          <Field label="Upwork contract type" required hint={contract ? "Locked once milestones or hours exist." : undefined}>
-            <Segmented
-              value={billing}
-              onChange={setBilling}
-              options={[
-                { value: "fixed", label: "Fixed price" },
-                { value: "hourly", label: "Hourly" },
-              ]}
-            />
-          </Field>
-          <Field label="Relationship">
+          <Field label="Relationship" hint="Describes the relationship, not the Upwork type.">
             <Segmented value={relationship} onChange={setRelationship} options={RELATIONSHIP.list} />
           </Field>
-          {contract && (
-            <Field label="Status" hint="Use End contract to complete or terminate.">
-              <Segmented
-                value={status}
-                onChange={setStatus}
-                options={[
-                  { value: "initial_planning", label: "Planning" },
-                  { value: "active", label: "Active" },
-                  { value: "paused", label: "Paused" },
-                ]}
-              />
-            </Field>
-          )}
         </div>
       </FormSection>
-      <FormSection title="Commercial details" hint={free ? "A free trial has no commercial value" : "Forecasts only — never earnings"}>
+      <FormSection title={billing === "fixed" ? "Fixed-price terms" : "Hourly terms"} hint={free ? "A free trial has no commercial value" : "Forecasts only — never earnings"}>
         <div className="grid gap-4 md:grid-cols-3">
           {billing === "fixed" ? (
-            <Field label="Agreed value (USD)" required={!free}>
+            <Field label="Agreed value (USD)" required={!free} hint="Milestones are added on Contract Details.">
               <input className="input" disabled={free} value={free ? "0" : agreed} onChange={(e) => setAgreed(e.target.value)} />
             </Field>
           ) : (
-            <Field label="Hourly rate (USD)" required={!free}>
-              <input className="input" disabled={free} value={free ? "0" : hourly} onChange={(e) => setHourly(e.target.value)} />
-            </Field>
+            <>
+              <Field label="Hourly rate (USD)" required={!free} hint={rateLocked ? "Hours exist: use “Change rate” with an effective date." : undefined}>
+                <input className="input" disabled={free || rateLocked} value={free ? "0" : hourly} onChange={(e) => setHourly(e.target.value)} />
+              </Field>
+              <Field label="Weekly limit (hours)" hint="Optional cap; hours above it aren't billed.">
+                <input className="input" disabled={rateLocked} value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="e.g. 20" />
+              </Field>
+            </>
           )}
           <Field label="Start date" required>
             <input type="date" className="input" value={start} onChange={(e) => setStart(e.target.value)} />
           </Field>
-          <Field label="Deadline">
+          <Field label="Expected completion">
             <input type="date" className="input" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
           </Field>
-          <Field label="Manual estimate this month" hint="Used only until milestones or hours are planned.">
+          <Field label="Responsible" hint="Defaults to the account PM.">
+            <Select value={ownerId} onChange={setOwnerId} placeholder="Account PM" options={staff.map((u) => ({ value: u._id as string, label: u.name }))} />
+          </Field>
+          <Field label="Manual estimate this month" hint="Only until milestones or hours exist.">
             <input className="input" disabled={free} value={free ? "0" : expected} onChange={(e) => setExpected(e.target.value)} />
           </Field>
-          <div className="md:col-span-2">
-            <Field label="Upwork contract link">
-              <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.upwork.com/…" />
-            </Field>
-          </div>
         </div>
-        <Field label="Scope">
+        <Field label="Upwork contract link">
+          <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.upwork.com/…" />
+        </Field>
+        <Field label="Scope / description">
           <textarea className="input min-h-[60px]" value={scope} onChange={(e) => setScope(e.target.value)} />
         </Field>
       </FormSection>
+      {contract && (
+        <Field label="Reason for change" hint="Required when the value, rate, type or dates change.">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      )}
       <ErrorText>{s.error}</ErrorText>
     </Modal>
   );
 }
 
-// ── End contract ───────────────────────────────────────────────────────────
+// ── Pause / resume ────────────────────────────────────────────────────────
 
-export function EndContractModal({ contract, onClose }: { contract: ContractRow; onClose: () => void }) {
-  const end = useApiMutation(api.clients.endContract);
-  const [endKind, setEndKind] = useState<"completed" | "terminated">("completed");
-  const [reason, setReason] = useState("");
+export function PauseContractModal({ contract, onClose }: { contract: { _id: Id<"contracts">; code: string; status: string }; onClose: () => void }) {
+  const pause = useApiMutation(api.contracts.pause);
+  const resume = useApiMutation(api.contracts.resume);
+  const resuming = contract.status === "paused";
+  const [text, setText] = useState("");
   const s = useSubmit();
-  const open = contract.milestones.filter((m) => !m.cancelledAt && m.readiness !== "delivered");
   return (
     <Modal
       open
-      title={`End contract — ${contract.code}`}
+      title={`${resuming ? "Resume" : "Pause"} contract — ${contract.code}`}
       onClose={onClose}
       footer={
         <Footer
-          danger
-          label="End contract"
+          label={resuming ? "Resume" : "Pause"}
           onClose={onClose}
           busy={s.busy}
-          onSave={() => s.run(() => end({ contractId: contract._id, endKind, reason }), onClose)}
+          onSave={() => s.run(() => (resuming ? resume({ contractId: contract._id, note: text }) : pause({ contractId: contract._id, reason: text })), onClose)}
         />
       }
     >
-      <Field label="How did it end?">
-        <Segmented
-          value={endKind}
-          onChange={setEndKind}
-          options={[
-            { value: "completed", label: "Completed" },
-            { value: "terminated", label: "Terminated early" },
-          ]}
-        />
+      <Field label={resuming ? "Note" : "Reason"} required={!resuming}>
+        <textarea className="input min-h-[60px]" value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
-      <Field label="Reason" required>
-        <textarea className="input min-h-[70px]" value={reason} onChange={(e) => setReason(e.target.value)} />
-      </Field>
-      <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-        {open.length
-          ? `${open.length} undelivered milestone(s) totalling ${money(open.reduce((t, m) => t + m.amountCents, 0))} will be cancelled and removed from forecasts.`
-          : "No undelivered milestones to cancel."}{" "}
-        Money already earned or in Upwork review is not touched — Finance tracks it in the ledger.
+      <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+        {resuming
+          ? "Planned work is forecast again from today."
+          : "While paused, unsubmitted milestones count as at risk and new hours can't be logged. Submitted work and logged weeks are still receivable."}{" "}
+        This records the status in the CRM only; it doesn&apos;t change the contract on Upwork.
       </p>
+      <ErrorText>{s.error}</ErrorText>
+    </Modal>
+  );
+}
+
+// ── Hourly rate change ────────────────────────────────────────────────────
+
+export function RateChangeModal({
+  contract,
+  current,
+  onClose,
+}: {
+  contract: { _id: Id<"contracts">; code: string };
+  current?: { rateCents: number; limitMinutes?: number };
+  onClose: () => void;
+}) {
+  const change = useApiMutation(api.contracts.changeRate);
+  const [rate, setRate] = useState(centsToInput(current?.rateCents));
+  const [limit, setLimit] = useState(current?.limitMinutes ? String(current.limitMinutes / 60) : "");
+  const [from, setFrom] = useState(todayIso());
+  const [reason, setReason] = useState("");
+  const s = useSubmit();
+  const save = () => {
+    const rateCents = parseMoney(rate);
+    const weeklyLimitMinutes = hoursToMinutes(limit);
+    const effectiveFrom = dayToMs(from);
+    if (!rateCents) return s.setError("Enter the new hourly rate.");
+    if (weeklyLimitMinutes === null) return s.setError("Enter the weekly limit in hours, or leave it blank.");
+    if (!effectiveFrom) return s.setError("Choose when it starts.");
+    s.run(() => change({ contractId: contract._id, rateCents, weeklyLimitMinutes, effectiveFrom, reason }), onClose);
+  };
+  return (
+    <Modal open title={`Change rate — ${contract.code}`} onClose={onClose} footer={<Footer label="Save change" onClose={onClose} busy={s.busy} onSave={save} />}>
+      <div className="grid gap-4 md:grid-cols-3">
+        <Field label="New rate (USD/h)" required>
+          <input className="input" value={rate} onChange={(e) => setRate(e.target.value)} />
+        </Field>
+        <Field label="Weekly limit (hours)">
+          <input className="input" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="No limit" />
+        </Field>
+        <Field label="Effective from" required hint="Starts on that week's Monday.">
+          <input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+      </div>
+      <Field label="Reason" required>
+        <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} />
+      </Field>
+      <p className="text-xs text-slate-500">Unbilled weeks from that date are re-priced. Weeks already billed on Upwork keep the rate they were billed at.</p>
+      <ErrorText>{s.error}</ErrorText>
+    </Modal>
+  );
+}
+
+// ── Complete / end contract ────────────────────────────────────────────────
+
+export function EndContractModal({
+  contract,
+  preview,
+  onClose,
+}: {
+  contract: { _id: Id<"contracts">; code: string; startAt: number };
+  preview: { cancelCount: number; cancelCents: number; unsettled: string[]; hasOpportunity: boolean };
+  onClose: () => void;
+}) {
+  const end = useApiMutation(api.clients.endContract);
+  const [endKind, setEndKind] = useState<"completed" | "terminated">("completed");
+  const [closedOn, setClosedOn] = useState(todayIso());
+  const [reason, setReason] = useState("");
+  const [delivered, setDelivered] = useState("");
+  const [cancelled, setCancelled] = useState("");
+  const [unsettledNote, setUnsettledNote] = useState("");
+  const [rating, setRating] = useState(0);
+  const [feedback, setFeedback] = useState("");
+  const [internal, setInternal] = useState("");
+  const [opportunity, setOpportunity] = useState<"unchanged" | "at_risk" | "lost">("unchanged");
+  const [keepClientActive, setKeepClientActive] = useState(false);
+  const s = useSubmit();
+  const save = () => {
+    const closedAt = dayToMs(closedOn);
+    if (!closedAt) return s.setError("Enter the closure date.");
+    s.run(
+      () =>
+        end({
+          contractId: contract._id,
+          endKind,
+          reason,
+          closedAt,
+          deliveredScope: delivered,
+          cancelledScope: cancelled,
+          unsettledNote,
+          clientRating: rating || undefined,
+          clientFeedback: feedback,
+          internalNotes: internal,
+          opportunity,
+          keepClientActive,
+        }),
+      onClose,
+    );
+  };
+  return (
+    <Modal
+      open
+      width="max-w-2xl"
+      title={`Complete / end contract — ${contract.code}`}
+      onClose={onClose}
+      footer={<Footer danger={endKind === "terminated"} label={endKind === "completed" ? "Complete contract" : "End contract"} onClose={onClose} busy={s.busy} onSave={save} />}
+    >
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Outcome">
+          <Segmented
+            value={endKind}
+            onChange={setEndKind}
+            options={[
+              { value: "completed", label: "Completed" },
+              { value: "terminated", label: "Ended early / cancelled" },
+            ]}
+          />
+        </Field>
+        <Field label="Closure date" required>
+          <input type="date" className="input" min={msToDay(contract.startAt)} max={todayIso()} value={closedOn} onChange={(e) => setClosedOn(e.target.value)} />
+        </Field>
+      </div>
+      <Field label="Reason" required>
+        <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Client paused their channel after 2 videos" />
+      </Field>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Delivered / completed scope">
+          <textarea className="input min-h-[60px]" value={delivered} onChange={(e) => setDelivered(e.target.value)} />
+        </Field>
+        <Field label="Cancelled future scope">
+          <textarea className="input min-h-[60px]" value={cancelled} onChange={(e) => setCancelled(e.target.value)} />
+        </Field>
+      </div>
+      <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+        <p>
+          {preview.cancelCount
+            ? `${preview.cancelCount} unperformed milestone(s) worth ${money(preview.cancelCents)} stop being forecast. `
+            : "No unperformed milestones to cancel. "}
+          Submitted or approved work stays receivable; earned money and ledger events are never erased.
+        </p>
+        {preview.unsettled.length > 0 && (
+          <ul className="mt-1.5 list-disc pl-4">
+            {preview.unsettled.map((u) => (
+              <li key={u}>{u}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <Field label="Unsettled billing note" hint="Anything Finance still has to confirm or refund.">
+        <input className="input" value={unsettledNote} onChange={(e) => setUnsettledNote(e.target.value)} />
+      </Field>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Client rating (optional)">
+          <div className="flex gap-1">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-label={`${n} star${n > 1 ? "s" : ""}`}
+                onClick={() => setRating(rating === n ? 0 : n)}
+                className={n <= rating ? "text-2xl text-amber-500" : "text-2xl text-slate-300 hover:text-slate-400"}
+              >
+                ★
+              </button>
+            ))}
+          </div>
+        </Field>
+        {preview.hasOpportunity && (
+          <Field label="Remaining client opportunity" hint="Potential only — never an accounting loss.">
+            <Segmented
+              value={opportunity}
+              onChange={setOpportunity}
+              options={[
+                { value: "unchanged", label: "Unchanged" },
+                { value: "at_risk", label: "At risk" },
+                { value: "lost", label: "Lost" },
+              ]}
+            />
+          </Field>
+        )}
+      </div>
+      <Field label="Client feedback (optional)">
+        <textarea className="input min-h-[50px]" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+      </Field>
+      <Field label="Internal notes">
+        <textarea className="input min-h-[50px]" value={internal} onChange={(e) => setInternal(e.target.value)} />
+      </Field>
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={keepClientActive} onChange={(e) => setKeepClientActive(e.target.checked)} />
+        Keep the client active even if no other contract is open
+      </label>
       <ErrorText>{s.error}</ErrorText>
     </Modal>
   );
@@ -316,7 +530,7 @@ export function EndContractModal({ contract, onClose }: { contract: ContractRow;
 
 // ── Trial outcome ──────────────────────────────────────────────────────────
 
-export function TrialOutcomeModal({ contract, onClose }: { contract: ContractRow; onClose: () => void }) {
+export function TrialOutcomeModal({ contract, onClose }: { contract: { _id: Id<"contracts">; code: string }; onClose: () => void }) {
   const set = useApiMutation(api.clients.setTrialOutcome);
   const [outcome, setOutcome] = useState<"approved" | "rejected">("approved");
   const [note, setNote] = useState("");
@@ -361,15 +575,30 @@ export function TrialOutcomeModal({ contract, onClose }: { contract: ContractRow
 
 // ── Milestones ─────────────────────────────────────────────────────────────
 
+export type MilestoneLike = {
+  _id: Id<"milestones">;
+  code: string;
+  title: string;
+  amountCents: number;
+  readiness: Readiness;
+  pmTargetSubmitAt?: number;
+  projectId?: Id<"projects">;
+  notes?: string;
+  scope?: string;
+  plannedStartAt?: number;
+};
+
 export function MilestoneModal({
   contract,
+  plannedOthersCents,
   milestone,
   projects,
   onClose,
 }: {
-  contract: ContractRow;
-  milestone?: MilestoneRow;
-  projects: { _id: Id<"projects">; code: string; title: string; contractId: Id<"contracts"> }[];
+  contract: { _id: Id<"contracts">; code: string; agreedValueCents?: number };
+  plannedOthersCents: number; // other live milestones, for the over-plan warning
+  milestone?: MilestoneLike;
+  projects: { _id: Id<"projects">; code: string; title: string }[];
   onClose: () => void;
 }) {
   const timing = useTiming();
@@ -378,16 +607,15 @@ export function MilestoneModal({
   const [title, setTitle] = useState(milestone?.title ?? "");
   const [amount, setAmount] = useState(centsToInput(milestone?.amountCents));
   const [readiness, setReadiness] = useState<Readiness>(milestone?.readiness ?? "not_started");
+  const [startOn, setStartOn] = useState(msToDay(milestone?.plannedStartAt));
   const [target, setTarget] = useState(msToDay(milestone?.pmTargetSubmitAt));
   const [projectId, setProjectId] = useState<string>(milestone?.projectId ?? "");
+  const [scope, setScope] = useState(milestone?.scope ?? "");
   const [notes, setNotes] = useState(milestone?.notes ?? "");
   const s = useSubmit();
 
-  const planned = contract.milestones
-    .filter((m) => !m.cancelledAt && m._id !== milestone?._id)
-    .reduce((t, m) => t + m.amountCents, 0);
   const cents = parseMoney(amount) ?? 0;
-  const over = contract.agreedValueCents !== undefined && planned + cents > contract.agreedValueCents;
+  const over = contract.agreedValueCents !== undefined && plannedOthersCents + cents > contract.agreedValueCents;
 
   const save = () => {
     const amountCents = parseMoney(amount);
@@ -396,8 +624,10 @@ export function MilestoneModal({
       title,
       amountCents,
       readiness,
+      plannedStartAt: dayToMs(startOn),
       pmTargetSubmitAt: dayToMs(target),
       projectId: (projectId || undefined) as Id<"projects"> | undefined,
+      scope,
       notes,
     };
     s.run(() => (milestone ? update({ milestoneId: milestone._id, ...fields }) : add({ contractId: contract._id, ...fields })), onClose);
@@ -407,9 +637,9 @@ export function MilestoneModal({
     <Modal
       open
       width="max-w-2xl"
-      title={milestone ? `Update milestone — ${milestone.code}` : `Plan milestone — ${contract.code}`}
+      title={milestone ? `Edit milestone — ${milestone.code}` : `Add milestone — ${contract.code}`}
       onClose={onClose}
-      footer={<Footer onClose={onClose} onSave={save} busy={s.busy} label={milestone ? "Save forecast" : "Add milestone"} />}
+      footer={<Footer onClose={onClose} onSave={save} busy={s.busy} label={milestone ? "Save milestone" : "Add milestone"} />}
     >
       <div className="grid gap-4 md:grid-cols-2">
         <div className="md:col-span-2">
@@ -417,41 +647,40 @@ export function MilestoneModal({
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Videos 1–4" />
           </Field>
         </div>
-        <Field label="Amount (USD)" required>
+        <Field label="Agreed amount (USD)" required>
           <input className="input" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field label="Project / work order">
-          <Select
-            value={projectId}
-            onChange={setProjectId}
-            placeholder="Whole contract"
-            options={projects.filter((p) => p.contractId === contract._id).map((p) => ({ value: p._id as string, label: `${p.code} ${p.title}` }))}
-          />
+          <Select value={projectId} onChange={setProjectId} placeholder="Whole contract" options={projects.map((p) => ({ value: p._id as string, label: `${p.code} ${p.title}` }))} />
+        </Field>
+        <Field label="Planned start">
+          <input type="date" className="input" value={startOn} onChange={(e) => setStartOn(e.target.value)} />
+        </Field>
+        <Field label="Planned deadline (submission)" hint={`Forecast available = this + ${timing.reviewDays} days review + ${timing.holdDays} days hold.`}>
+          <input type="date" className="input" value={target} onChange={(e) => setTarget(e.target.value)} />
         </Field>
         <Field label="Production readiness" required>
           <Select value={readiness} onChange={setReadiness} options={READINESS.list} />
         </Field>
-        <Field label="PM target submission date" hint={`Expected availability = this + ${timing.reviewDays} days review + ${timing.holdDays} days hold.`}>
-          <input type="date" className="input" value={target} onChange={(e) => setTarget(e.target.value)} />
-        </Field>
       </div>
+      <Field label="Scope / deliverables">
+        <textarea className="input min-h-[50px]" value={scope} onChange={(e) => setScope(e.target.value)} />
+      </Field>
       <Field label="Notes">
-        <textarea className="input min-h-[50px]" value={notes} onChange={(e) => setNotes(e.target.value)} />
+        <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
       {over && (
         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-          The plan ({money(planned + cents)}) will exceed the agreed value ({money(contract.agreedValueCents)}). You can still save — check it's intentional.
+          The plan ({money(plannedOthersCents + cents)}) will exceed the agreed value ({money(contract.agreedValueCents)}). You can still save — check it&apos;s intentional.
         </p>
       )}
-      <p className="text-xs text-slate-500">
-        This is a forecast. Funded, released and available amounts come only from Finance-verified Upwork records.
-      </p>
+      <p className="text-xs text-slate-500">A milestone is a billing unit. Funding, release and availability come only from Finance-verified Upwork records.</p>
       <ErrorText>{s.error}</ErrorText>
     </Modal>
   );
 }
 
-export function CancelMilestoneModal({ milestone, onClose }: { milestone: MilestoneRow; onClose: () => void }) {
+export function CancelMilestoneModal({ milestone, onClose }: { milestone: { _id: Id<"milestones">; code: string }; onClose: () => void }) {
   const cancel = useApiMutation(api.billing.cancelMilestone);
   const [reason, setReason] = useState("");
   const s = useSubmit();
@@ -460,9 +689,7 @@ export function CancelMilestoneModal({ milestone, onClose }: { milestone: Milest
       open
       title={`Cancel milestone — ${milestone.code}`}
       onClose={onClose}
-      footer={
-        <Footer danger label="Cancel milestone" onClose={onClose} busy={s.busy} onSave={() => s.run(() => cancel({ milestoneId: milestone._id, reason }), onClose)} />
-      }
+      footer={<Footer danger label="Cancel milestone" onClose={onClose} busy={s.busy} onSave={() => s.run(() => cancel({ milestoneId: milestone._id, reason }), onClose)} />}
     >
       <Field label="Reason" required>
         <textarea className="input min-h-[70px]" value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -472,51 +699,112 @@ export function CancelMilestoneModal({ milestone, onClose }: { milestone: Milest
   );
 }
 
-// ── Hourly weeks ───────────────────────────────────────────────────────────
+// ── Milestone delivery log ────────────────────────────────────────────────
 
-export function HourlyWeekModal({ contract, onClose }: { contract: ContractRow; onClose: () => void }) {
-  const log = useApiMutation(api.billing.logHourlyWeek);
-  const [week, setWeek] = useState(todayIso());
-  const [hours, setHours] = useState("");
-  const [notes, setNotes] = useState("");
+const DELIVERY_ACTIONS = {
+  submitted: { title: "Submit work", hint: `Formal submission for payment starts the client review window.` },
+  revision_requested: { title: "Log revision request", hint: "The client asked for changes. Set when you expect to resubmit." },
+  approved: { title: "Record client approval", hint: "Approval only. Finance records the actual release from the Upwork transaction." },
+  work_completed: { title: "Mark work completed", hint: "Production is finished; this doesn't release payment." },
+} as const;
+
+export function MilestoneDeliveryModal({
+  milestone,
+  kind,
+  onClose,
+}: {
+  milestone: { _id: Id<"milestones">; code: string; title: string };
+  kind: keyof typeof DELIVERY_ACTIONS;
+  onClose: () => void;
+}) {
+  const log = useApiMutation(api.contracts.logMilestone);
+  const [on, setOn] = useState(todayIso());
+  const [note, setNote] = useState("");
+  const [target, setTarget] = useState("");
+  const s = useSubmit();
+  const a = DELIVERY_ACTIONS[kind];
+  const save = () => {
+    const at = dayToMs(on);
+    if (!at) return s.setError("Enter the date.");
+    s.run(() => log({ milestoneId: milestone._id, kind, at, note, newTargetAt: kind === "revision_requested" ? dayToMs(target) : undefined }), onClose);
+  };
+  return (
+    <Modal open title={`${a.title} — ${milestone.code}`} onClose={onClose} footer={<Footer label={a.title} onClose={onClose} busy={s.busy} onSave={save} />}>
+      <p className="text-sm text-slate-600">{milestone.title}</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Date" required>
+          <input type="date" className="input" max={todayIso()} value={on} onChange={(e) => setOn(e.target.value)} />
+        </Field>
+        {kind === "revision_requested" && (
+          <Field label="Expected resubmission">
+            <input type="date" className="input" value={target} onChange={(e) => setTarget(e.target.value)} />
+          </Field>
+        )}
+      </div>
+      <Field label="Note">
+        <textarea className="input min-h-[60px]" value={note} onChange={(e) => setNote(e.target.value)} />
+      </Field>
+      <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">{a.hint} Recorded here only; it doesn&apos;t change anything on Upwork.</p>
+      <ErrorText>{s.error}</ErrorText>
+    </Modal>
+  );
+}
+
+// ── Timesheet entry ───────────────────────────────────────────────────────
+
+export function TimeEntryModal({
+  contract,
+  entry,
+  defaultDate,
+  rateCents,
+  onClose,
+}: {
+  contract: { _id: Id<"contracts">; code: string };
+  entry?: { _id: Id<"timeEntries">; workDate: number; minutes: number; description?: string };
+  defaultDate?: number;
+  rateCents?: number;
+  onClose: () => void;
+}) {
+  const save = useApiMutation(api.contracts.saveEntry);
+  const remove = useApiMutation(api.contracts.removeEntry);
+  const [date, setDate] = useState(entry ? msToDay(entry.workDate) : defaultDate ? msToDay(defaultDate) : todayIso());
+  const [hours, setHours] = useState(entry ? String(+(entry.minutes / 60).toFixed(2)) : "");
+  const [description, setDescription] = useState(entry?.description ?? "");
   const s = useSubmit();
   const h = Number(hours);
-  const valid = hours.trim() !== "" && Number.isFinite(h) && h >= 0;
+  const valid = hours.trim() !== "" && Number.isFinite(h) && h > 0;
+  const submit = () => {
+    const workDate = dayToMs(date);
+    if (!workDate || !valid) return s.setError("Enter the work date and the hours.");
+    s.run(() => save({ contractId: contract._id, entryId: entry?._id, workDate, minutes: Math.round(h * 60), description }), onClose);
+  };
   return (
     <Modal
       open
-      title={`Log hourly week — ${contract.code}`}
+      title={`${entry ? "Edit" : "Log"} hours — ${contract.code}`}
       onClose={onClose}
       footer={
-        <Footer
-          label="Save week"
-          onClose={onClose}
-          busy={s.busy}
-          onSave={() => {
-            const weekOf = dayToMs(week);
-            if (!weekOf || !valid) return s.setError("Enter a date in the week and the hours worked.");
-            s.run(() => log({ contractId: contract._id, weekOf, minutes: Math.round(h * 60), notes }), onClose);
-          }}
-        />
+        <>
+          {entry && (
+            <Button variant="ghost" className="mr-auto text-red-600" disabled={s.busy} onClick={() => s.run(() => remove({ entryId: entry._id }), onClose)}>
+              Remove
+            </Button>
+          )}
+          <Footer label="Save hours" onClose={onClose} busy={s.busy} onSave={submit} />
+        </>
       }
     >
       <div className="grid gap-4 md:grid-cols-2">
-        <Field label="Any day in the week" hint="Weeks run Monday–Sunday (UTC).">
-          <input type="date" className="input" value={week} onChange={(e) => setWeek(e.target.value)} />
+        <Field label="Work date" required hint="Weeks run Monday–Sunday (UTC).">
+          <input type="date" className="input" max={todayIso()} value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
-        <Field label="Hours worked" hint={`Rate ${money(contract.hourlyRateCents)}/h`}>
-          <input className="input" value={hours} onChange={(e) => setHours(e.target.value)} placeholder="e.g. 12.5" />
+        <Field label="Hours" required hint={rateCents ? `${money(rateCents)}/h this week` : undefined}>
+          <input className="input" inputMode="decimal" value={hours} onChange={(e) => setHours(e.target.value)} placeholder="e.g. 3.5" />
         </Field>
       </div>
-      <Field label="Notes">
-        <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} />
+      <Field label="Work description">
+        <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Rough cut, episode 12" />
       </Field>
-      {valid && (
-        <p className="text-sm text-slate-600">
-          Billable this week: <strong>{money(Math.round(h * (contract.hourlyRateCents ?? 0)))}</strong>. Logging the same week again
-          corrects it.
-        </p>
-      )}
       <ErrorText>{s.error}</ErrorText>
     </Modal>
   );

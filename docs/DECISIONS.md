@@ -2,7 +2,31 @@
 
 Newest first. Each entry records the context, the decision and its consequences.
 
-## 2026-12 · PM Workspace addition
+## 2026-12 · Contract management upgrade
+
+**Two billing types, one page per contract.**
+- Context: contracts need their own record. Before this, milestones and weeks sat inside the client page.
+- Decision: a contract is either Hourly or Fixed price. Contract Details has four tabs: Overview, Milestones or Weekly timesheets, Financial activity, and Feedback & history. The client page lists every contract with its money totals and next expected payment.
+- Consequence: the Add Contract popup stays short. Milestones and timesheets are managed on Contract Details.
+
+**Daily hours roll up into weeks; billed weeks are frozen.**
+- Decision: hours are logged per day (`timeEntries`) and rolled up into Monday–Sunday UTC weeks. Rate and weekly-limit changes are effective-dated from a Monday (`contractRates`). They re-price only weeks with no invoice or release on the ledger.
+- Consequence: a billed week keeps the rate it was billed at. Fixing a billed week goes through Finance as a reversal or refund, not an edit.
+
+**Delivery history is separate from money.**
+- Decision: submission, revision, resubmission, approval and work-completed are PM records (`milestoneActivity`). Funding, release, availability and refunds come only from verified ledger events. Funding status (unfunded, partial, funded), release status (none, partial, full) and the remaining obligation are derived from the ledger.
+- Consequence: recording an approval doesn't move money; it only firms up the forecast.
+
+**Closing a contract keeps receivables.**
+- Decision: Complete / End records the closure date, reason, delivered and cancelled scope, unsettled items, rating and feedback. It cancels only milestones with no submission, approval or delivery. Delivered work and logged weeks stay forecast until the ledger settles them. Ended contracts stay in the forecast for that reason.
+- Consequence: a requested refund is a risk until Finance confirms it. The remaining client opportunity becomes Lost or At risk, which affects potential only and is never an accounting loss.
+
+**Paused means "not expected yet".**
+- Decision: while a contract is paused, no hours can be logged from the pause date, and work not yet submitted is reported as at risk.
+
+**Reasons on major edits.**
+- Decision: changing a contract's value, rate, dates or responsible person needs a reason, and the reason is stored in the audit entry. Billing type can't change once billing items exist.
+
 
 **One page over the existing records.**
 - Context: PMs need one daily view of clients, projects, deadlines, blockers and editors.

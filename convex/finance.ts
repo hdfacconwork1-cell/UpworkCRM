@@ -23,7 +23,7 @@ import {
   type Pools,
 } from "./lib/ledger";
 import { netConnects, opportunityValue } from "./lib/sales";
-import { expenseCategoryValidator, financeKindValidator, moneyStageValidator } from "./schema";
+import { contractBillingValidator, expenseCategoryValidator, financeKindValidator, moneyStageValidator } from "./schema";
 
 // Finance alone confirms money (SRS §3). Everything here reads or writes the
 // verified journal; PM forecasts never post to it.
@@ -405,13 +405,38 @@ function bucketsFor(now: number) {
 }
 
 export const dashboard = authedQuery({
-  args: { from: v.number(), to: v.number(), profileId: v.optional(v.id("upworkProfiles")) },
+  args: {
+    from: v.number(),
+    to: v.number(),
+    profileId: v.optional(v.id("upworkProfiles")),
+    // Contract filters (contract management upgrade). When any is set, figures
+    // cover only money linked to matching contracts.
+    clientId: v.optional(v.id("clients")),
+    billing: v.optional(contractBillingValidator),
+    contractStatus: v.optional(v.union(v.literal("initial_planning"), v.literal("active"), v.literal("paused"), v.literal("ended"))),
+    pmId: v.optional(v.id("users")),
+    sellerId: v.optional(v.id("users")),
+  },
   handler: async (ctx, args) => {
     ctx.viewer.require("finance.read");
     const now = Date.now();
     const timing = await loadTiming(ctx);
     const profiles = await scopedProfiles(ctx, ctx.viewer, args.profileId);
-    const events = await eventsFor(ctx, profiles);
+    const filtered = Boolean(args.clientId || args.billing || args.contractStatus || args.pmId || args.sellerId);
+    const clientOk = (c: Doc<"clients">) =>
+      (!args.clientId || c._id === args.clientId) && (!args.pmId || c.pmId === args.pmId) && (!args.sellerId || c.sellerId === args.sellerId);
+    const contractOk = (k: Doc<"contracts">) => (!args.billing || k.billing === args.billing) && (!args.contractStatus || k.status === args.contractStatus);
+    const matching = new Set<Id<"contracts">>();
+    if (filtered) {
+      for (const p of profiles) {
+        for (const c of await ctx.db.query("clients").withIndex("by_profile", (q) => q.eq("profileId", p._id)).collect()) {
+          if (!clientOk(c)) continue;
+          for (const k of await ctx.db.query("contracts").withIndex("by_client", (q) => q.eq("clientId", c._id)).collect()) if (contractOk(k)) matching.add(k._id);
+        }
+      }
+    }
+    const allEvents = await eventsFor(ctx, profiles);
+    const events = filtered ? allEvents.filter((e) => e.contractId && matching.has(e.contractId)) : allEvents;
     args = { ...args, to: args.to + DAY_MS - 1 }; // inclusive day
     const asOf = Math.min(args.to, now);
     const pools: Pools = poolsOf(events, asOf);
@@ -456,12 +481,14 @@ export const dashboard = authedQuery({
     let clientsAtRisk = 0;
     for (const p of profiles) {
       const clients = await ctx.db.query("clients").withIndex("by_profile", (q) => q.eq("profileId", p._id)).collect();
-      perProfile.get(p._id)!.clients = clients.filter((c) => c.status === "active" || c.status === "trial").length;
+      perProfile.get(p._id)!.clients = clients.filter((c) => (c.status === "active" || c.status === "trial") && (!filtered || clientOk(c))).length;
       for (const c of clients) {
+        if (filtered && !clientOk(c)) continue;
         let clientRisk = 0;
         const contracts = await ctx.db.query("contracts").withIndex("by_client", (q) => q.eq("clientId", c._id)).collect();
         for (const k of contracts) {
-          if (k.status === "ended") continue;
+          if (filtered && !matching.has(k._id)) continue;
+          // Ended contracts still carry receivables: delivered milestones and logged weeks.
           const plan = await contractPlan(ctx, k);
           if (k.billing === "fixed") {
             for (const m of plan.milestones) {
@@ -470,7 +497,7 @@ export const dashboard = authedQuery({
               const remaining = m.amountCents - money.releasedCents;
               if (remaining <= 0) continue;
               const f = milestoneForecast(m, now, plan.timing);
-              if (f.reliability === "at_risk" || !f.expectedAvailableAt) {
+              if (f.reliability === "at_risk" || !f.expectedAvailableAt || (k.status === "paused" && !m.submittedAt && !m.approvedAt)) {
                 atRiskCents += remaining;
                 clientRisk += remaining;
                 continue;
@@ -506,6 +533,8 @@ export const dashboard = authedQuery({
       const leads = await ctx.db.query("leads").withIndex("by_profile", (q) => q.eq("profileId", p._id)).collect();
       for (const l of leads) {
         if (!l.opportunity || l.opportunity.status !== "open") continue;
+        if (args.sellerId && l.ownerId !== args.sellerId) continue;
+        if (filtered && !args.sellerId) continue; // opportunity isn't contract money
         const val = opportunityValue(l.opportunity);
         const horizon = val.horizonPotentialCents ?? val.monthlyPotentialCents ?? 0;
         opportunityCents += horizon;
@@ -557,6 +586,7 @@ export const dashboard = authedQuery({
     const prevEarned = previous.releasedCents - previous.refundedAfterReleaseCents;
     return {
       asOf,
+      contractFiltered: filtered,
       kpis: {
         earnedCents: earned,
         earnedChange: prevEarned > 0 ? (earned - prevEarned) / prevEarned : undefined,

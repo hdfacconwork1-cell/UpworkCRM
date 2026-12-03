@@ -1,6 +1,6 @@
 import { v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { audit, fail, nextCode, profileScope } from "./lib/core";
 import {
   canPlanBilling,
@@ -9,9 +9,11 @@ import {
   loadClient,
   loadContract,
   milestoneForecast,
+  mondayOf,
   userNames,
   type ContractForecast,
 } from "./lib/delivery";
+import { contractMoney, ratesOf, termsAt } from "./lib/contracts";
 import { authedMutation, authedQuery } from "./lib/functions";
 import { periodTotals, poolsOf } from "./lib/ledger";
 import { loadScoped, snapshotOpportunity, validateMoney, validateUrl } from "./lib/sales";
@@ -95,6 +97,7 @@ export const convertLead = authedMutation({
     const contractCode = await nextCode(ctx, "CTR", { yearly: true });
     await ctx.db.insert("contracts", {
       code: contractCode,
+      ownerId: pmAssignment?.userId,
       clientId,
       title: args.title.trim(),
       engagement: args.engagement,
@@ -248,14 +251,20 @@ export const get = authedQuery({
       client.sellerId,
       client.pmId,
       lead?.ownerId,
+      ...contracts.map((k) => k.ownerId),
       ...projects.flatMap((p) => [p.pmId, p.leadEditorId]),
     ]);
 
     const contractRows = await Promise.all(
       contracts.map(async (k) => {
         const plan = await contractPlan(ctx, k);
+        const terms = k.billing === "hourly" ? termsAt(k, await ratesOf(ctx, k._id), mondayOf(Date.now())) : undefined;
         return {
           ...k,
+          currentRateCents: terms?.rateCents,
+          currentLimitMinutes: terms?.limitMinutes,
+          money: contractMoney(plan.ledger),
+          itemCount: k.billing === "fixed" ? plan.milestones.filter((m) => !m.cancelledAt).length : plan.weeks.length,
           ledger: plan.ledger,
           forecast: plan.forecast,
           milestones: plan.milestones.map((m) => ({ ...m, ...milestoneForecast(m, Date.now(), plan.timing) })),
@@ -287,7 +296,7 @@ export const get = authedQuery({
           }
         : null,
       // Raw ledger events stay server-side; finance.clientFinance serves them to Finance.
-      contracts: contractRows.map(({ ledger: _ledger, ...k }) => k),
+      contracts: contractRows.map(({ ledger: _ledger, ...k }) => ({ ...k, ownerName: name(k.ownerId ?? client.pmId) })),
       projects: projects.map((p) => ({
         _id: p._id,
         code: p.code,
@@ -392,6 +401,8 @@ const contractInput = {
   deadlineAt: v.optional(v.number()),
   scope: v.optional(v.string()),
   upworkContractUrl: v.optional(v.string()),
+  ownerId: v.optional(v.id("users")), // responsible staff
+  weeklyLimitMinutes: v.optional(v.number()), // hourly only
 };
 
 function cleanContract(args: {
@@ -406,6 +417,8 @@ function cleanContract(args: {
   deadlineAt?: number;
   scope?: string;
   upworkContractUrl?: string;
+  ownerId?: Id<"users">;
+  weeklyLimitMinutes?: number;
 }) {
   const title = args.title.trim();
   if (!title) fail("Enter the contract title.");
@@ -417,6 +430,9 @@ function cleanContract(args: {
   if (!free && args.billing === "fixed" && !args.agreedValueCents) fail("Fixed-price contracts need the agreed value.");
   if (!free && args.billing === "hourly" && !args.hourlyRateCents) fail("Hourly contracts need the hourly rate.");
   if (args.deadlineAt !== undefined && args.deadlineAt < args.startAt) fail("The deadline can't be before the start date.");
+  if (args.weeklyLimitMinutes !== undefined && (!Number.isInteger(args.weeklyLimitMinutes) || args.weeklyLimitMinutes <= 0 || args.weeklyLimitMinutes > 168 * 60)) {
+    fail("The weekly limit must be between 1 and 168 hours.");
+  }
   return {
     title,
     engagement: args.engagement,
@@ -429,7 +445,17 @@ function cleanContract(args: {
     deadlineAt: args.deadlineAt,
     scope: args.scope?.trim() || undefined,
     upworkContractUrl: args.upworkContractUrl?.trim() || undefined,
+    ownerId: args.ownerId,
+    weeklyLimitMinutes: args.billing === "hourly" ? args.weeklyLimitMinutes : undefined,
   };
+}
+
+async function assertOwner(ctx: QueryCtx, ownerId: Id<"users"> | undefined) {
+  if (!ownerId) return;
+  const u = await ctx.db.get(ownerId);
+  if (!u || u.status !== "active" || !u.roles.some((r) => r === "owner" || r === "buh" || r === "pm" || r === "bidder")) {
+    fail("Choose an active Owner, BUH, PM or seller as the responsible person.");
+  }
 }
 
 // Add another contract for an existing client (repeat business, trial → actual).
@@ -439,9 +465,11 @@ export const addContract = authedMutation({
     ctx.viewer.require("clients.write");
     const client = await loadClient(ctx, ctx.viewer, clientId);
     const fields = cleanContract(input);
+    await assertOwner(ctx, fields.ownerId);
     const code = await nextCode(ctx, "CTR", { yearly: true });
     const contractId = await ctx.db.insert("contracts", {
       ...fields,
+      ownerId: fields.ownerId ?? client.pmId,
       code,
       clientId,
       status: "initial_planning",
@@ -471,20 +499,31 @@ export const updateContract = authedMutation({
   args: {
     contractId: v.id("contracts"),
     ...contractInput,
-    status: v.union(v.literal("initial_planning"), v.literal("active"), v.literal("paused")),
+    reason: v.optional(v.string()), // asked for on major edits (value, rate, dates)
   },
-  handler: async (ctx, { contractId, status, ...input }) => {
+  handler: async (ctx, { contractId, reason, ...input }) => {
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
     if (contract.status === "ended") fail("This contract has ended. Add a new contract instead.");
     const fields = cleanContract(input);
-    if (fields.billing !== contract.billing) {
-      const plan = await contractPlan(ctx, contract);
-      if (plan.milestones.length || plan.weeks.length) {
-        fail("Billing type can't change once milestones or hourly weeks exist.");
-      }
+    await assertOwner(ctx, fields.ownerId);
+    const plan = await contractPlan(ctx, contract);
+    if (fields.billing !== contract.billing && (plan.milestones.length || plan.weeks.length)) {
+      fail("Billing type can't change once milestones or hourly weeks exist.");
     }
-    const patch = { ...fields, status };
+    // Once hours exist, rate and limit change only with an effective date, so
+    // weeks already worked keep their terms.
+    if (
+      plan.weeks.length &&
+      (fields.hourlyRateCents !== contract.hourlyRateCents || fields.weeklyLimitMinutes !== contract.weeklyLimitMinutes)
+    ) {
+      fail("Hours are already logged. Use “Change rate” with an effective date instead.");
+    }
+    const major = (["agreedValueCents", "hourlyRateCents", "startAt", "deadlineAt", "engagement", "billing"] as const).some(
+      (k) => JSON.stringify(contract[k] ?? null) !== JSON.stringify(fields[k] ?? null),
+    );
+    if (major && !reason?.trim()) fail("Give a reason for changing the value, rate, type or dates.");
+    const patch = { ...fields };
     await ctx.db.patch(contractId, patch);
     const changed = (Object.keys(patch) as (keyof typeof patch)[]).filter(
       (k) => JSON.stringify(contract[k] ?? null) !== JSON.stringify(patch[k] ?? null),
@@ -499,6 +538,7 @@ export const updateContract = authedMutation({
         summary: `${contract.code}: updated ${changed.join(", ")}`,
         before: Object.fromEntries(changed.map((k) => [k, contract[k]])),
         after: Object.fromEntries(changed.map((k) => [k, patch[k]])),
+        reason: reason?.trim() || undefined,
       });
     }
     return null;
@@ -507,43 +547,92 @@ export const updateContract = authedMutation({
 
 // Ending a contract stops future plans only. Money already earned or in the
 // pipeline is untouched — that lives in the verified ledger (SRS §4.6).
-async function endContractInternal(
+// Delivered milestones and logged weeks stay as receivables.
+type Closure = {
+  endKind: "completed" | "terminated";
+  reason: string;
+  closedAt?: number; // effective closure date; default now
+  deliveredScope?: string;
+  cancelledScope?: string;
+  unsettledNote?: string;
+  clientRating?: number;
+  clientFeedback?: string;
+  internalNotes?: string;
+  opportunity?: "unchanged" | "at_risk" | "lost";
+  keepClientActive?: boolean;
+};
+
+export async function endContractInternal(
   ctx: MutationCtx & { viewer: { user: Doc<"users"> } },
   contract: Doc<"contracts">,
   client: Doc<"clients">,
-  endKind: "completed" | "terminated",
-  reason: string,
+  c: Closure,
 ) {
   const now = Date.now();
-  await ctx.db.patch(contract._id, { status: "ended", endedAt: now, endKind, endReason: reason });
+  const closedAt = c.closedAt ?? now;
+  const opportunity = c.opportunity ?? "unchanged";
+  const clean = (x?: string) => x?.trim() || undefined;
+  await ctx.db.patch(contract._id, {
+    status: "ended",
+    endedAt: closedAt,
+    endKind: c.endKind,
+    endReason: c.reason,
+    pausedAt: undefined,
+    closure: {
+      deliveredScope: clean(c.deliveredScope),
+      cancelledScope: clean(c.cancelledScope),
+      unsettledNote: clean(c.unsettledNote),
+      clientRating: c.clientRating,
+      clientFeedback: clean(c.clientFeedback),
+      internalNotes: clean(c.internalNotes),
+      opportunity,
+      recordedAt: now,
+      recordedBy: ctx.viewer.user._id,
+    },
+  });
   const milestones = await ctx.db
     .query("milestones")
     .withIndex("by_contract", (q) => q.eq("contractId", contract._id))
     .collect();
   let cancelled = 0;
   for (const m of milestones) {
-    if (m.cancelledAt || m.readiness === "delivered") continue;
-    await ctx.db.patch(m._id, { cancelledAt: now, cancelReason: `Contract ${endKind}: ${reason}`, forecastUpdatedAt: now });
+    // Submitted, approved or delivered work is still owed; only unperformed work stops.
+    if (m.cancelledAt || m.readiness === "delivered" || m.submittedAt || m.approvedAt) continue;
+    await ctx.db.patch(m._id, { cancelledAt: now, cancelReason: `Contract ${c.endKind}: ${c.reason}`, forecastUpdatedAt: now });
     cancelled++;
   }
-  // Only when no other contract is still running does the client go idle.
+  // Remaining client opportunity: Lost or At Risk is potential, never an accounting loss.
+  if (opportunity !== "unchanged") {
+    const lead = await ctx.db.get(client.leadId);
+    if (lead?.opportunity && lead.opportunity.status === "open") {
+      const next =
+        opportunity === "lost"
+          ? { ...lead.opportunity, status: "lost" as const, lostReason: `Contract ${contract.code} ${c.endKind}: ${c.reason}`, atRisk: undefined, atRiskReason: undefined }
+          : { ...lead.opportunity, atRisk: true, atRiskReason: `Contract ${contract.code} ${c.endKind}: ${c.reason}` };
+      const versioned = { ...next, version: lead.opportunity.version + 1, updatedAt: now, updatedBy: ctx.viewer.user._id };
+      await ctx.db.patch(lead._id, { opportunity: versioned });
+      if (opportunity === "lost") await snapshotOpportunity(ctx, lead, versioned, "lost", ctx.viewer.user._id);
+    }
+  }
+  // Closing a contract doesn't have to close the relationship.
   const others = await ctx.db
     .query("contracts")
     .withIndex("by_client", (q) => q.eq("clientId", client._id))
     .collect();
   const stillOpen = others.some((k) => k._id !== contract._id && k.status !== "ended");
-  if (!stillOpen && client.status !== "ended" && client.status !== "inactive") {
-    await ctx.db.patch(client._id, { status: "inactive" });
-  }
+  const idle = !stillOpen && !c.keepClientActive && client.status !== "ended" && client.status !== "inactive";
+  if (idle) await ctx.db.patch(client._id, { status: "inactive" });
   await audit(ctx, ctx.viewer.user, {
-    action: endKind === "terminated" ? "contract.terminated" : "contract.completed",
+    action: c.endKind === "terminated" ? "contract.terminated" : "contract.completed",
     entityType: "contract",
     entityId: contract._id,
     entityCode: contract.code,
     clientId: client._id,
-    summary: `${contract.code} ${endKind}; ${cancelled} future milestone(s) cancelled${stillOpen ? "" : "; client set inactive"}`,
-    reason,
+    summary: `${contract.code} ${c.endKind} effective ${new Date(closedAt).toISOString().slice(0, 10)}; ${cancelled} unperformed milestone(s) cancelled${opportunity !== "unchanged" ? `; opportunity ${opportunity === "lost" ? "lost" : "at risk"}` : ""}${idle ? "; client set inactive" : ""}`,
+    reason: c.reason,
+    after: { closedAt, deliveredScope: clean(c.deliveredScope), cancelledScope: clean(c.cancelledScope), clientRating: c.clientRating },
   });
+  return { cancelled };
 }
 
 export const endContract = authedMutation({
@@ -551,14 +640,29 @@ export const endContract = authedMutation({
     contractId: v.id("contracts"),
     endKind: v.union(v.literal("completed"), v.literal("terminated")),
     reason: v.string(),
+    closedAt: v.optional(v.number()),
+    deliveredScope: v.optional(v.string()),
+    cancelledScope: v.optional(v.string()),
+    unsettledNote: v.optional(v.string()),
+    clientRating: v.optional(v.number()),
+    clientFeedback: v.optional(v.string()),
+    internalNotes: v.optional(v.string()),
+    opportunity: v.optional(v.union(v.literal("unchanged"), v.literal("at_risk"), v.literal("lost"))),
+    keepClientActive: v.optional(v.boolean()),
   },
-  handler: async (ctx, { contractId, endKind, reason }) => {
+  handler: async (ctx, { contractId, ...c }) => {
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
     if (contract.status === "ended") fail("This contract has already ended.");
-    if (!reason.trim()) fail("Give a reason for ending the contract.");
-    await endContractInternal(ctx, contract, client, endKind, reason.trim());
-    return null;
+    if (!c.reason.trim()) fail("Give a reason for ending the contract.");
+    if (c.closedAt !== undefined) {
+      if (c.closedAt > Date.now()) fail("The closure date can't be in the future.");
+      if (c.closedAt < contract.startAt) fail("The closure date can't be before the contract started.");
+    }
+    if (c.clientRating !== undefined && (!Number.isInteger(c.clientRating) || c.clientRating < 1 || c.clientRating > 5)) {
+      fail("Client rating is 1 to 5 stars.");
+    }
+    return await endContractInternal(ctx, contract, client, { ...c, reason: c.reason.trim() });
   },
 });
 
@@ -610,7 +714,7 @@ export const setTrialOutcome = authedMutation({
         });
       }
       if (contract.status !== "ended") {
-        await endContractInternal(ctx, { ...contract, trialOutcome: outcome }, client, "completed", "Trial rejected by client");
+        await endContractInternal(ctx, { ...contract, trialOutcome: outcome }, client, { endKind: "completed", reason: "Trial rejected by client" });
       }
     } else if (client.status === "trial") {
       await ctx.db.patch(client._id, { status: "active" });

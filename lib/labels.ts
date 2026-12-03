@@ -119,10 +119,36 @@ export const CLIENT_STATUS = opts([
 ] as const);
 
 export const CONTRACT_STATUS = opts([
-  { value: "initial_planning", label: "Initial planning", tone: "blue" },
+  { value: "initial_planning", label: "Draft", tone: "blue" },
   { value: "active", label: "Active", tone: "green" },
   { value: "paused", label: "Paused", tone: "amber" },
-  { value: "ended", label: "Ended", tone: "gray" },
+  { value: "ended", label: "Closed", tone: "gray" },
+] as const);
+
+/** Closed contracts show how they ended. */
+export const contractStatusLabel = (k: { status: "initial_planning" | "active" | "paused" | "ended"; endKind?: "completed" | "terminated" }) =>
+  k.status === "ended" ? (k.endKind === "terminated" ? "Ended early" : "Completed") : CONTRACT_STATUS.label(k.status);
+
+export const WEEK_STATUS = opts([
+  { value: "draft", label: "Draft (week in progress)", tone: "gray" },
+  { value: "logged", label: "Logged", tone: "blue" },
+  { value: "in_review", label: "In client review", tone: "purple" },
+  { value: "pending", label: "Pending (security hold)", tone: "amber" },
+  { value: "available", label: "Available", tone: "green" },
+] as const);
+
+export const FUNDING = opts([
+  { value: "unfunded", label: "Unfunded", tone: "gray" },
+  { value: "partial", label: "Partially funded", tone: "amber" },
+  { value: "funded", label: "Funded", tone: "green" },
+] as const);
+
+export const MILESTONE_ACTIVITY = opts([
+  { value: "submitted", label: "Submitted for payment", tone: "blue" },
+  { value: "resubmitted", label: "Resubmitted", tone: "blue" },
+  { value: "revision_requested", label: "Revision requested", tone: "amber" },
+  { value: "approved", label: "Client approved", tone: "green" },
+  { value: "work_completed", label: "Work completed", tone: "green" },
 ] as const);
 
 export const CONTRACT_BILLING = opts([

@@ -2,7 +2,9 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { audit, fail, nextCode } from "./lib/core";
 import { canPlanBilling, loadContract, mondayOf, utcDay } from "./lib/delivery";
+import { assertWeekEditable, ratesOf, termsAt, weekAmount, weekRow } from "./lib/contracts";
 import { authedMutation } from "./lib/functions";
+import { milestoneMoney } from "./lib/ledger";
 import { validateMoney } from "./lib/sales";
 import { readinessValidator } from "./schema";
 import type { Viewer } from "./lib/core";
@@ -28,7 +30,15 @@ const milestoneInput = {
   readiness: readinessValidator,
   pmTargetSubmitAt: v.optional(v.number()),
   notes: v.optional(v.string()),
+  scope: v.optional(v.string()),
+  plannedStartAt: v.optional(v.number()),
 };
+
+function checkDates(input: { plannedStartAt?: number; pmTargetSubmitAt?: number }) {
+  if (input.plannedStartAt && input.pmTargetSubmitAt && input.pmTargetSubmitAt < input.plannedStartAt) {
+    fail("The planned submission date can't be before the planned start.");
+  }
+}
 
 export const addMilestone = authedMutation({
   args: { contractId: v.id("contracts"), ...milestoneInput },
@@ -40,6 +50,7 @@ export const addMilestone = authedMutation({
     const title = input.title.trim();
     if (!title) fail("Enter the milestone title.");
     validateMoney("Milestone amount", input.amountCents);
+    checkDates(input);
     if (input.projectId) {
       const project = await ctx.db.get(input.projectId);
       if (!project || project.contractId !== contractId) fail("That project belongs to a different contract.");
@@ -60,6 +71,8 @@ export const addMilestone = authedMutation({
       readiness: input.readiness,
       pmTargetSubmitAt: input.pmTargetSubmitAt,
       notes: input.notes?.trim() || undefined,
+      scope: input.scope?.trim() || undefined,
+      plannedStartAt: input.plannedStartAt,
       forecastUpdatedAt: now,
     });
     if (contract.status === "initial_planning") await ctx.db.patch(contractId, { status: "active" });
@@ -90,10 +103,15 @@ export const updateMilestone = authedMutation({
     const title = input.title.trim();
     if (!title) fail("Enter the milestone title.");
     validateMoney("Milestone amount", input.amountCents);
+    checkDates(input);
     if (input.projectId) {
       const project = await ctx.db.get(input.projectId);
       if (!project || project.contractId !== m.contractId) fail("That project belongs to a different contract.");
     }
+    // The agreed amount can't drop below money Upwork already holds or paid for it.
+    const money = milestoneMoney(await ctx.db.query("financialEvents").withIndex("by_milestone", (q) => q.eq("milestoneId", milestoneId)).collect());
+    const floor = Math.max(money.fundedCents, money.releasedCents);
+    if (input.amountCents < floor) fail(`This milestone already has $${(floor / 100).toFixed(2)} funded or released; the amount can't go below that.`);
     const patch = {
       title,
       amountCents: input.amountCents,
@@ -101,10 +119,12 @@ export const updateMilestone = authedMutation({
       readiness: input.readiness,
       pmTargetSubmitAt: input.pmTargetSubmitAt,
       notes: input.notes?.trim() || undefined,
+      scope: input.scope?.trim() || undefined,
+      plannedStartAt: input.plannedStartAt,
       forecastUpdatedAt: Date.now(),
     };
     await ctx.db.patch(milestoneId, patch);
-    const changed = (["title", "amountCents", "projectId", "readiness", "pmTargetSubmitAt", "notes"] as const).filter(
+    const changed = (["title", "amountCents", "projectId", "readiness", "pmTargetSubmitAt", "notes", "scope", "plannedStartAt"] as const).filter(
       (k) => (m[k] ?? null) !== (patch[k] ?? null),
     );
     await audit(ctx, ctx.viewer.user, {
@@ -166,22 +186,27 @@ export const logHourlyWeek = authedMutation({
     const weekStart = mondayOf(args.weekOf);
     if (weekStart > utcDay(Date.now())) fail("You can't log hours for a future week.");
     if (weekStart < mondayOf(contract.startAt)) fail("That week is before the contract started.");
-    const rateCents = contract.hourlyRateCents ?? 0;
-    const amountCents = Math.round((args.minutes / 60) * rateCents);
-    const existing = (
-      await ctx.db
-        .query("hourlyWeeks")
-        .withIndex("by_contract", (q) => q.eq("contractId", contract._id).eq("weekStart", weekStart))
-        .collect()
-    )[0];
+    if (contract.pausedAt && weekStart >= mondayOf(contract.pausedAt)) fail("The contract is paused. Resume it before logging new hours.");
+    const daily = await ctx.db
+      .query("timeEntries")
+      .withIndex("by_contract_week", (q) => q.eq("contractId", contract._id).eq("weekStart", weekStart))
+      .first();
+    if (daily) fail("This week has daily timesheet entries. Edit those instead of the week total.");
+    await assertWeekEditable(ctx, contract._id, weekStart);
+    const terms = termsAt(contract, await ratesOf(ctx, contract._id), weekStart);
+    const rateCents = terms.rateCents;
+    const { billableMinutes, amountCents } = weekAmount(args.minutes, rateCents, terms.limitMinutes);
+    const existing = await weekRow(ctx, contract._id, weekStart);
     const notes = args.notes?.trim() || undefined;
     if (existing) {
-      await ctx.db.patch(existing._id, { minutes: args.minutes, rateCents, amountCents, notes, loggedBy: ctx.viewer.user._id });
+      await ctx.db.patch(existing._id, { minutes: args.minutes, billableMinutes, limitMinutes: terms.limitMinutes, rateCents, amountCents, notes, loggedBy: ctx.viewer.user._id });
     } else {
       await ctx.db.insert("hourlyWeeks", {
         contractId: contract._id,
         weekStart,
         minutes: args.minutes,
+        billableMinutes,
+        limitMinutes: terms.limitMinutes,
         rateCents,
         amountCents,
         notes,

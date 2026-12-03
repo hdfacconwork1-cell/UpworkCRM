@@ -3,19 +3,7 @@
 import { ArrowLeft, ExternalLink, Pencil, Plus } from "lucide-react";
 import Link from "next/link";
 import { use, useState, type ReactNode } from "react";
-import {
-  CancelMilestoneModal,
-  ClientProfileModal,
-  ContractModal,
-  EndContractModal,
-  HourlyWeekModal,
-  MilestoneModal,
-  TrialOutcomeModal,
-  type ClientDetail,
-  type ContractRow,
-  type MilestoneRow,
-} from "@/components/delivery/ClientModals";
-import { ProjectFormModal } from "@/components/delivery/ProjectModals";
+import { ClientProfileModal, ContractModal, type ClientDetail } from "@/components/delivery/ClientModals";
 import { RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
 import { RequireCap } from "@/components/RequireCap";
 import { useTiming } from "@/components/sales/shared";
@@ -32,12 +20,11 @@ import {
   FINANCE_KIND,
   REFUND_STATUS,
   PROJECT_STAGE,
-  READINESS,
   RELATIONSHIP,
-  RELIABILITY,
   TRIAL_OUTCOME,
+  contractStatusLabel,
 } from "@/lib/labels";
-import { useApiQuery, useSession } from "@/lib/session";
+import { useApiQuery } from "@/lib/session";
 
 type Tab = "overview" | "contracts" | "activity";
 
@@ -237,244 +224,90 @@ function Overview({ detail }: { detail: ClientDetail }) {
   );
 }
 
-type ContractAction =
-  | { kind: "edit" | "end" | "trial" | "milestone" | "week" | "project"; contract: ContractRow }
-  | { kind: "editMilestone" | "cancelMilestone"; contract: ContractRow; milestone: MilestoneRow };
-
+// Every contract this client has had, newest first. Each opens its own
+// Contract Details page, where milestones or weekly timesheets are managed.
 function Contracts({ detail }: { detail: ClientDetail }) {
   const timing = useTiming();
-  const { can } = useSession();
-  const [action, setAction] = useState<ContractAction | null>(null);
-  const close = () => setAction(null);
-  const canProjects = can("projects.write");
-
   if (detail.contracts.length === 0) return <EmptyState>No contracts.</EmptyState>;
   return (
-    <div className="space-y-4">
-      {detail.contracts.map((k) => {
-        const ended = k.status === "ended";
-        const isTrial = k.engagement !== "actual_contract";
-        return (
-          <Card
-            key={k._id}
-            title={
-              <span className="flex flex-wrap items-center gap-2">
-                {k.code} — {k.title}
-                <Badge tone={CONTRACT_STATUS.tone(k.status)}>{CONTRACT_STATUS.label(k.status)}</Badge>
-                {isTrial && k.trialOutcome && <Badge tone={TRIAL_OUTCOME.tone(k.trialOutcome)}>{TRIAL_OUTCOME.label(k.trialOutcome)}</Badge>}
-              </span>
-            }
-            actions={
-              !ended && (
-                <>
-                  {detail.canWrite && isTrial && k.trialOutcome === "pending" && (
-                    <Button size="sm" onClick={() => setAction({ kind: "trial", contract: k })}>
-                      Trial outcome
-                    </Button>
-                  )}
-                  {detail.canWrite && (
-                    <Button size="sm" onClick={() => setAction({ kind: "edit", contract: k })}>
-                      Edit
-                    </Button>
-                  )}
-                  {detail.canWrite && (
-                    <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setAction({ kind: "end", contract: k })}>
-                      End contract
-                    </Button>
-                  )}
-                </>
-              )
-            }
-          >
-            <div className="grid gap-4 p-4 md:grid-cols-4">
-              <div className="text-sm">
-                <div className="text-xs text-slate-500">Type</div>
-                <div className="font-medium">
-                  {ENGAGEMENT.label(k.engagement)} · {CONTRACT_BILLING.label(k.billing)}
+    <Card title={`All contracts (${detail.contracts.length})`} bodyClassName="overflow-x-auto">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Contract</th>
+            <th>Type</th>
+            <th>Status</th>
+            <th>Dates</th>
+            <th>Responsible</th>
+            <th className="text-right">Value / rate</th>
+            <th className="text-right">Released</th>
+            <th className="text-right">Pending</th>
+            <th className="text-right">Cleared</th>
+            <th className="text-right">Refunded</th>
+            <th className="text-right">Items</th>
+            <th>Expected this month</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {detail.contracts.map((k) => (
+            <tr key={k._id} className={cn(k.status === "ended" && "bg-slate-50/60")}>
+              <td>
+                <Link href={`/clients/${detail.client._id}/contracts/${k._id}`} className="font-semibold text-brand-800 hover:underline">
+                  {k.title}
+                </Link>
+                <div className="text-[11px] text-slate-500">{k.code}</div>
+              </td>
+              <td className="text-xs">
+                <div className="font-medium text-slate-700">{CONTRACT_BILLING.label(k.billing)}</div>
+                <div className="text-slate-500">
+                  {ENGAGEMENT.label(k.engagement)} · {RELATIONSHIP.label(k.relationship)}
                 </div>
-                <div className="text-xs text-slate-500">{RELATIONSHIP.label(k.relationship)}</div>
-              </div>
-              <div className="text-sm">
-                <div className="text-xs text-slate-500">{k.billing === "fixed" ? "Agreed value" : "Hourly rate"}</div>
-                <div className="font-medium">{k.billing === "fixed" ? money(k.agreedValueCents) : `${money(k.hourlyRateCents)}/h`}</div>
-                <div className="text-xs text-slate-500">
-                  {formatDay(k.startAt)} → {k.deadlineAt ? formatDay(k.deadlineAt) : "open"}
-                </div>
-              </div>
-              <div className="text-sm">
-                <div className="text-xs text-slate-500">Expected this month</div>
-                <div className="font-medium">{money(k.forecast.expectedThisMonthCents)}</div>
-                <div className="text-xs text-slate-500">
-                  {k.forecast.source === "manual" ? "Manual estimate — no plan yet" : k.forecast.source === "ended" ? "Contract ended" : k.forecast.source === "none" ? "Nothing planned" : "From the billing plan"}
-                </div>
-              </div>
-              <div className="text-sm">
-                <div className="text-xs text-slate-500">At risk</div>
-                <div className={cn("font-medium", k.forecast.atRiskCents > 0 && "text-red-600")}>{money(k.forecast.atRiskCents)}</div>
-                {k.upworkContractUrl && (
-                  <a href={k.upworkContractUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline">
-                    Upwork contract <ExternalLink size={11} />
-                  </a>
+              </td>
+              <td>
+                <Badge tone={CONTRACT_STATUS.tone(k.status)}>{contractStatusLabel(k)}</Badge>
+                {k.engagement !== "actual_contract" && k.trialOutcome && (
+                  <div className="mt-1">
+                    <Badge tone={TRIAL_OUTCOME.tone(k.trialOutcome)}>{TRIAL_OUTCOME.label(k.trialOutcome)}</Badge>
+                  </div>
                 )}
-              </div>
-            </div>
-
-            {ended && (
-              <p className="mx-4 mb-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-                Ended {formatDay(k.endedAt)} ({k.endKind}): {k.endReason}. Remaining plans were cancelled; earned money is unaffected.
-              </p>
-            )}
-            {k.forecast.overPlanned && (
-              <p className="mx-4 mb-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-                Planned milestones ({money(k.forecast.plannedTotalCents)}) exceed the agreed value ({money(k.agreedValueCents)}).
-              </p>
-            )}
-            {k.forecast.staleCount > 0 && (
-              <p className="mx-4 mb-4 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
-                {k.forecast.staleCount} milestone forecast(s) haven't been updated in {timing.staleDays} days.
-              </p>
-            )}
-
-            {k.billing === "fixed" ? (
-              <MilestoneTable contract={k} detail={detail} onAction={setAction} />
-            ) : (
-              <WeekTable contract={k} detail={detail} onAction={setAction} />
-            )}
-
-            {!ended && canProjects && (
-              <div className="border-t border-slate-100 px-4 py-2">
-                <Button size="sm" variant="ghost" onClick={() => setAction({ kind: "project", contract: k })}>
-                  <Plus size={13} /> New project under this contract
-                </Button>
-              </div>
-            )}
-          </Card>
-        );
-      })}
-
-      {action?.kind === "edit" && <ContractModal clientId={detail.client._id} contract={action.contract} onClose={close} />}
-      {action?.kind === "end" && <EndContractModal contract={action.contract} onClose={close} />}
-      {action?.kind === "trial" && <TrialOutcomeModal contract={action.contract} onClose={close} />}
-      {action?.kind === "milestone" && <MilestoneModal contract={action.contract} projects={detail.projects} onClose={close} />}
-      {action?.kind === "editMilestone" && (
-        <MilestoneModal contract={action.contract} milestone={action.milestone} projects={detail.projects} onClose={close} />
-      )}
-      {action?.kind === "cancelMilestone" && <CancelMilestoneModal milestone={action.milestone} onClose={close} />}
-      {action?.kind === "week" && <HourlyWeekModal contract={action.contract} onClose={close} />}
-      {action?.kind === "project" && <ProjectFormModal defaultContractId={action.contract._id} onClose={close} />}
-    </div>
-  );
-}
-
-function MilestoneTable({ contract, detail, onAction }: { contract: ContractRow; detail: ClientDetail; onAction: (a: ContractAction) => void }) {
-  const ended = contract.status === "ended";
-  return (
-    <div className="border-t border-slate-100">
-      <div className="flex items-center justify-between px-4 py-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Milestone plan</h3>
-        {!ended && detail.canPlan && (
-          <Button size="sm" onClick={() => onAction({ kind: "milestone", contract })}>
-            <Plus size={13} /> Plan milestone
-          </Button>
-        )}
-      </div>
-      {contract.milestones.length === 0 ? (
-        <p className="px-4 pb-4 text-sm text-slate-500">No milestones planned yet.</p>
-      ) : (
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Milestone</th>
-              <th className="text-right">Amount</th>
-              <th>Readiness</th>
-              <th>PM submit date</th>
-              <th>Expected available</th>
-              <th>Reliability</th>
-              <th />
+              </td>
+              <td className="whitespace-nowrap text-xs text-slate-600">
+                {formatDay(k.startAt)} →<br />
+                {k.status === "ended" ? `closed ${formatDay(k.endedAt)}` : k.deadlineAt ? formatDay(k.deadlineAt) : "open"}
+              </td>
+              <td className="text-sm">{k.ownerName ?? "—"}</td>
+              <td className="whitespace-nowrap text-right font-medium">
+                {k.billing === "fixed" ? money(k.agreedValueCents) : `${money(k.currentRateCents ?? k.hourlyRateCents)}/h`}
+              </td>
+              <td className="text-right">{money(k.money.releasedCents)}</td>
+              <td className="text-right">{money(k.money.pendingCents)}</td>
+              <td className="text-right">{money(k.money.clearedCents)}</td>
+              <td className={cn("text-right", k.money.refundedCents > 0 && "text-red-700")}>{money(k.money.refundedCents)}</td>
+              <td className="text-right text-xs text-slate-600">
+                {k.itemCount} {k.billing === "fixed" ? "milestone(s)" : "week(s)"}
+              </td>
+              <td className="text-xs">
+                <div className="font-medium text-slate-800">{money(k.forecast.expectedThisMonthCents)}</div>
+                {k.forecast.atRiskCents > 0 && <div className="text-red-600">{money(k.forecast.atRiskCents)} at risk</div>}
+                {k.forecast.staleCount > 0 && <div className="text-amber-700">{k.forecast.staleCount} stale ({timing.staleDays}d)</div>}
+              </td>
+              <td>
+                <Link
+                  href={`/clients/${detail.client._id}/contracts/${k._id}`}
+                  className="whitespace-nowrap rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Open
+                </Link>
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {contract.milestones.map((m) => (
-              <tr key={m._id} className={cn(!!m.cancelledAt && "opacity-60")}>
-                <td>
-                  <div className={cn("font-medium", !!m.cancelledAt && "line-through")}>{m.title}</div>
-                  <div className="text-xs text-slate-500">
-                    {m.code}
-                    {m.cancelReason && ` · ${m.cancelReason}`}
-                  </div>
-                </td>
-                <td className="text-right font-medium">{money(m.amountCents)}</td>
-                <td>
-                  <Badge tone={READINESS.tone(m.readiness)}>{READINESS.label(m.readiness)}</Badge>
-                </td>
-                <td>{formatDay(m.pmTargetSubmitAt)}</td>
-                <td>{formatDay(m.expectedAvailableAt)}</td>
-                <td>
-                  <Badge tone={RELIABILITY.tone(m.reliability)}>{RELIABILITY.label(m.reliability)}</Badge>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    {m.reason}
-                    {m.stale && " · stale"}
-                  </div>
-                </td>
-                <td className="whitespace-nowrap text-right">
-                  {!ended && !m.cancelledAt && detail.canPlan && (
-                    <>
-                      <Button size="sm" variant="ghost" onClick={() => onAction({ kind: "editMilestone", contract, milestone: m })}>
-                        Update
-                      </Button>
-                      <Button size="sm" variant="ghost" className="text-red-600" onClick={() => onAction({ kind: "cancelMilestone", contract, milestone: m })}>
-                        Cancel
-                      </Button>
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-}
-
-function WeekTable({ contract, detail, onAction }: { contract: ContractRow; detail: ClientDetail; onAction: (a: ContractAction) => void }) {
-  return (
-    <div className="border-t border-slate-100">
-      <div className="flex items-center justify-between px-4 py-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Hourly weeks (Mon–Sun UTC)</h3>
-        {contract.status !== "ended" && detail.canPlan && (
-          <Button size="sm" onClick={() => onAction({ kind: "week", contract })}>
-            <Plus size={13} /> Log week
-          </Button>
-        )}
-      </div>
-      {contract.weeks.length === 0 ? (
-        <p className="px-4 pb-4 text-sm text-slate-500">No hours logged yet.</p>
-      ) : (
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Week of</th>
-              <th className="text-right">Hours</th>
-              <th className="text-right">Amount</th>
-              <th>Expected available</th>
-              <th>Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {contract.weeks.map((w) => (
-              <tr key={w._id}>
-                <td>{formatDay(w.weekStart)}</td>
-                <td className="text-right">{(w.minutes / 60).toFixed(2)}</td>
-                <td className="text-right font-medium">{money(w.amountCents)}</td>
-                <td>{formatDay(w.expectedAvailableAt)}</td>
-                <td className="text-xs text-slate-500">{w.notes ?? ""}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
+          ))}
+        </tbody>
+      </table>
+      <p className="px-4 py-2 text-[11px] text-slate-500">
+        Released, pending, cleared and refunded come from the same verified ledger as the Finance dashboard. Released is a running total, not a separate balance.
+      </p>
+    </Card>
   );
 }
 

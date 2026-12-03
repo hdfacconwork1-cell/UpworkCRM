@@ -4,11 +4,12 @@ import { AlertTriangle, ArrowRight, Download, FileWarning, TrendingDown, Trendin
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { RequireCap } from "@/components/RequireCap";
-import { FilterField, FilterPanel, RangePicker, Select, useProfiles, useTiming } from "@/components/sales/shared";
+import { FilterField, FilterPanel, RangePicker, Select, useProfiles, useTeam, useTiming } from "@/components/sales/shared";
 import { Card, cn, EmptyState, Loading, PageHeader } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "@/convex/_generated/dataModel";
+import { CONTRACT_BILLING, CONTRACT_STATUS } from "@/lib/labels";
 import { downloadCsv, formatDay, money, rangeFor, type RangeKey } from "@/lib/format";
 import { useApiQuery } from "@/lib/session";
 
@@ -31,10 +32,23 @@ function FinanceDashboard() {
   const [range, setRange] = useState<RangeKey>("this_month");
   const [custom, setCustom] = useState({ from: "", to: "" });
   const [profileId, setProfileId] = useState("");
+  const [billing, setBilling] = useState("");
+  const [contractStatus, setContractStatus] = useState("");
+  const [pmId, setPmId] = useState("");
+  const [sellerId, setSellerId] = useState("");
+  const team = useTeam();
   const r = rangeFor(range, custom);
   const from = r.from ?? 0;
   const to = r.to ?? Date.UTC(2100, 0, 1);
-  const data = useApiQuery(api.finance.dashboard, { from, to, profileId: (profileId || undefined) as Id<"upworkProfiles"> | undefined });
+  const data = useApiQuery(api.finance.dashboard, {
+    from,
+    to,
+    profileId: (profileId || undefined) as Id<"upworkProfiles"> | undefined,
+    billing: (billing || undefined) as "fixed" | "hourly" | undefined,
+    contractStatus: (contractStatus || undefined) as "initial_planning" | "active" | "paused" | "ended" | undefined,
+    pmId: (pmId || undefined) as Id<"users"> | undefined,
+    sellerId: (sellerId || undefined) as Id<"users"> | undefined,
+  });
 
   const exportCsv = () =>
     data &&
@@ -55,12 +69,37 @@ function FinanceDashboard() {
           </button>
         }
       />
-      <FilterPanel footer={data && <span>Balances as of {formatDay(data.asOf)} · earnings, expenses and cash flow for the selected period.</span>}>
+      <FilterPanel
+        footer={
+          data && (
+            <span>
+              Balances as of {formatDay(data.asOf)} · earnings, expenses and cash flow for the selected period.
+              {data.contractFiltered && (
+                <strong className="ml-1 text-amber-800">
+                  Contract filters on: only money linked to matching contracts is shown — agency expenses and withdrawals (profile-level) are excluded.
+                </strong>
+              )}
+            </span>
+          )
+        }
+      >
         <FilterField label="Period" wide>
           <RangePicker range={range} custom={custom} onRange={setRange} onCustom={setCustom} />
         </FilterField>
         <FilterField label="Upwork profile">
           <Select value={profileId} onChange={setProfileId} placeholder="All profiles" options={profiles.map((p) => ({ value: p._id as string, label: p.name }))} />
+        </FilterField>
+        <FilterField label="Contract type">
+          <Select value={billing} onChange={setBilling} placeholder="Fixed & hourly" options={CONTRACT_BILLING.list} />
+        </FilterField>
+        <FilterField label="Contract status">
+          <Select value={contractStatus} onChange={setContractStatus} placeholder="Any status" options={CONTRACT_STATUS.list} />
+        </FilterField>
+        <FilterField label="Account PM">
+          <Select value={pmId} onChange={setPmId} placeholder="All PMs" options={team.filter((u) => u.roles.includes("pm")).map((u) => ({ value: u._id as string, label: u.name }))} />
+        </FilterField>
+        <FilterField label="Seller / bidder">
+          <Select value={sellerId} onChange={setSellerId} placeholder="All sellers" options={team.filter((u) => u.roles.includes("bidder")).map((u) => ({ value: u._id as string, label: u.name }))} />
         </FilterField>
       </FilterPanel>
 

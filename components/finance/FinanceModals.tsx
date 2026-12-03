@@ -50,10 +50,13 @@ function useSubmit() {
 export function RecordEventModal({
   defaultKind = "released",
   defaultProfileId,
+  link,
   onClose,
 }: {
   defaultKind?: Kind;
   defaultProfileId?: Id<"upworkProfiles">;
+  /** Pre-selects the billing item when opened from Contract Details. */
+  link?: { clientId: Id<"clients">; contractId: Id<"contracts">; milestoneId?: Id<"milestones">; weekId?: Id<"hourlyWeeks"> };
   onClose: () => void;
 }) {
   const timing = useTiming();
@@ -62,10 +65,10 @@ export function RecordEventModal({
   const options = useApiQuery(api.finance.formOptions, { profileId: (profileId || undefined) as Id<"upworkProfiles"> | undefined });
   const [kind, setKind] = useState<Kind>(defaultKind);
   const [category, setCategory] = useState<Category>("connects_purchase");
-  const [clientId, setClientId] = useState("");
-  const [contractId, setContractId] = useState("");
-  const [milestoneId, setMilestoneId] = useState("");
-  const [weekId, setWeekId] = useState("");
+  const [clientId, setClientId] = useState<string>(link?.clientId ?? "");
+  const [contractId, setContractId] = useState<string>(link?.contractId ?? "");
+  const [milestoneId, setMilestoneId] = useState<string>(link?.milestoneId ?? "");
+  const [weekId, setWeekId] = useState<string>(link?.weekId ?? "");
   const [releaseId, setReleaseId] = useState("");
   const [stage, setStage] = useState<Stage | "">(defaultKind === "expense" ? "available" : "");
   const [amount, setAmount] = useState("");

@@ -288,6 +288,8 @@ export default defineSchema({
         ...opportunityFields,
         status: opportunityStatusValidator,
         lostReason: v.optional(v.string()),
+        atRisk: v.optional(v.boolean()), // still open, but a contract closed early
+        atRiskReason: v.optional(v.string()),
         version: v.number(),
         updatedAt: v.number(),
         updatedBy: v.id("users"),
@@ -389,7 +391,62 @@ export default defineSchema({
     endedAt: v.optional(v.number()),
     endKind: v.optional(v.union(v.literal("completed"), v.literal("terminated"))),
     endReason: v.optional(v.string()),
+    // Contract management upgrade.
+    ownerId: v.optional(v.id("users")), // responsible staff member
+    weeklyLimitMinutes: v.optional(v.number()), // hourly: base weekly cap (rate changes carry their own)
+    pausedAt: v.optional(v.number()),
+    closure: v.optional(
+      v.object({
+        deliveredScope: v.optional(v.string()),
+        cancelledScope: v.optional(v.string()),
+        unsettledNote: v.optional(v.string()),
+        clientRating: v.optional(v.number()), // 1–5
+        clientFeedback: v.optional(v.string()),
+        internalNotes: v.optional(v.string()),
+        opportunity: v.union(v.literal("unchanged"), v.literal("at_risk"), v.literal("lost")),
+        recordedAt: v.number(),
+        recordedBy: v.id("users"),
+      }),
+    ),
   }).index("by_client", ["clientId"]),
+
+  // Hourly rate / weekly-limit changes, effective from a Monday. Weeks already
+  // billed keep the rate they were billed at.
+  contractRates: defineTable({
+    contractId: v.id("contracts"),
+    rateCents: v.number(),
+    weeklyLimitMinutes: v.optional(v.number()),
+    effectiveFrom: v.number(), // Monday 00:00 UTC
+    reason: v.string(),
+    setBy: v.id("users"),
+  }).index("by_contract", ["contractId", "effectiveFrom"]),
+
+  // Hourly timesheet: one row per work date (and description). Weeks roll up
+  // into hourlyWeeks, which the ledger links to.
+  timeEntries: defineTable({
+    contractId: v.id("contracts"),
+    weekStart: v.number(),
+    workDate: v.number(), // UTC midnight
+    minutes: v.number(),
+    description: v.optional(v.string()),
+    loggedBy: v.id("users"),
+  }).index("by_contract_week", ["contractId", "weekStart", "workDate"]),
+
+  // Delivery history of a fixed-price milestone (not money: see financialEvents).
+  milestoneActivity: defineTable({
+    milestoneId: v.id("milestones"),
+    contractId: v.id("contracts"),
+    kind: v.union(
+      v.literal("submitted"),
+      v.literal("resubmitted"),
+      v.literal("revision_requested"),
+      v.literal("approved"),
+      v.literal("work_completed"),
+    ),
+    at: v.number(),
+    note: v.optional(v.string()),
+    by: v.id("users"),
+  }).index("by_milestone", ["milestoneId", "at"]),
 
   // Work orders. Several projects may share one Upwork contract.
   projects: defineTable({
@@ -456,6 +513,11 @@ export default defineSchema({
     cancelReason: v.optional(v.string()),
     notes: v.optional(v.string()),
     forecastUpdatedAt: v.number(),
+    scope: v.optional(v.string()), // deliverables covered
+    plannedStartAt: v.optional(v.number()),
+    submittedAt: v.optional(v.number()), // latest formal submission for payment
+    approvedAt: v.optional(v.number()), // client approval (money moves only via the ledger)
+    workCompletedAt: v.optional(v.number()),
   }).index("by_contract", ["contractId", "position"]),
 
   // Hourly billing: Monday–Sunday UTC weeks. No escrow stage.
@@ -467,6 +529,8 @@ export default defineSchema({
     amountCents: v.number(),
     notes: v.optional(v.string()),
     loggedBy: v.id("users"),
+    billableMinutes: v.optional(v.number()), // after the weekly limit; absent = minutes
+    limitMinutes: v.optional(v.number()), // weekly limit applied when rolled up
   }).index("by_contract", ["contractId", "weekStart"]),
 
   // Team members. A user signs in by picking their name and entering a PIN.
