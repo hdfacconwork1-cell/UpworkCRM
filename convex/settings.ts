@@ -150,7 +150,9 @@ export const publishTiming = authedMutation({
     if (!note) fail("Say why the rule is changing (e.g. a link to Upwork's notice).");
     const effectiveFrom = utcDay(args.effectiveFrom);
     const today = utcDay(Date.now());
-    if (effectiveFrom < today) fail("Timing rules can't be backdated. Choose today or a later date.");
+    // Backdating re-bases past forecasts, so only the Owner may do it.
+    const backdated = effectiveFrom < today;
+    if (backdated && !ctx.viewer.isOwner) fail("Timing rules can't be backdated. Choose today or a later date.");
     if (effectiveFrom > today + 365 * DAY_MS) fail("Choose an effective date within the next year.");
     const clash = await ctx.db
       .query("timingRules")
@@ -169,6 +171,7 @@ export const publishTiming = authedMutation({
       before,
       after: { ...after, effectiveFrom },
       reason: note,
+      override: backdated,
     });
     return id;
   },
@@ -181,15 +184,17 @@ export const cancelTiming = authedMutation({
     ctx.viewer.require("settings.manage");
     const row = await ctx.db.get(versionId);
     if (!row) fail("Version not found.");
-    if (row.effectiveFrom <= Date.now()) fail("This version is already in force or past. Publish a new version instead.");
+    const inForce = row.effectiveFrom <= Date.now();
+    if (inForce && !ctx.viewer.isOwner) fail("This version is already in force or past. Publish a new version instead.");
     await ctx.db.delete(versionId);
     await audit(ctx, ctx.viewer.user, {
       action: "settings.timing_cancelled",
       entityType: "system",
       entityId: versionId,
       entityCode: "TIMING",
-      summary: `Scheduled timing version for ${new Date(row.effectiveFrom).toISOString().slice(0, 10)} withdrawn`,
+      summary: `${inForce ? "Timing version in force from" : "Scheduled timing version for"} ${new Date(row.effectiveFrom).toISOString().slice(0, 10)} ${inForce ? "deleted" : "withdrawn"}`,
       before: row,
+      override: inForce,
     });
     return null;
   },

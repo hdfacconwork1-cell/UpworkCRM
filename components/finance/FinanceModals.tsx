@@ -2,13 +2,14 @@
 
 import type { FunctionReturnType } from "convex/server";
 import { Download, Upload } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { CSV_TEMPLATE, mapUpworkCsv, sha256Hex, type ParsedRow } from "@/lib/csv";
-import { centsToInput, dayToMs, formatDay, money, parseCount, parseMoney, todayIso } from "@/lib/format";
+import { centsToInput, dayToMs, formatDay, money, msToDay, parseCount, parseMoney, todayIso } from "@/lib/format";
 import { EXPENSE_CATEGORY, FINANCE_KIND, IMPORT_ROW_STATUS, MONEY_STAGE } from "@/lib/labels";
-import { errorMessage, useApiMutation, useApiQuery } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQuery, useApiQueryOrGone, useIsOwner } from "@/lib/session";
+import { OwnerDelete, OwnerOverrideNote } from "../OwnerActions";
 import { FormSection, Select, useTiming } from "../sales/shared";
 import { Badge, Button, ErrorText, Field, Loading, Modal } from "../ui";
 
@@ -362,6 +363,343 @@ export function ReverseModal({ event, onClose }: { event: { _id: Id<"financialEv
   );
 }
 
+// ── Owner: edit or delete a ledger event ─────────────────────────────────
+
+/** Stage choices for kinds where Finance picks one (mirrors RecordEventModal). */
+function stageChoicesFor(kind: Kind): { value: Stage | ""; label: string }[] {
+  if (kind === "released")
+    return [
+      { value: "review", label: "From review (normal)" },
+      { value: "escrow", label: "Straight from escrow" },
+      { value: "", label: "Directly (escrow not recorded)" },
+    ];
+  if (kind === "refund" || kind === "opening_balance") return MONEY_STAGE.list.filter((x) => x.value !== "bank");
+  if (kind === "expense")
+    return [
+      { value: "available", label: "Upwork available balance" },
+      { value: "pending", label: "Upwork pending balance" },
+      { value: "", label: "Paid by card / outside Upwork" },
+    ];
+  return [];
+}
+
+export function EditEventModal({ eventId, onClose }: { eventId: Id<"financialEvents">; onClose: () => void }) {
+  const e = useApiQueryOrGone(api.admin.financialEvent, { eventId });
+  const options = useApiQuery(api.finance.formOptions, e ? { profileId: e.profileId } : "skip");
+  const update = useApiMutation(api.admin.updateFinancialEvent);
+  const remove = useApiMutation(api.admin.deleteFinancialEvent);
+  const s = useSubmit();
+  const [f, setF] = useState<null | {
+    amount: string;
+    date: string;
+    stage: Stage | "";
+    category: Category;
+    connects: string;
+    clientId: string;
+    contractId: string;
+    milestoneId: string;
+    currency: string;
+    ref: string;
+    evidence: string;
+    notes: string;
+    reason: string;
+  }>(null);
+
+  useEffect(() => {
+    if (e === null) onClose();
+    if (!e || f) return;
+    setF({
+      amount: centsToInput(e.amountCents),
+      date: msToDay(e.effectiveAt),
+      stage: (e.kind === "opening_balance" ? e.toStage : e.fromStage) ?? "",
+      category: e.category ?? "other_upwork",
+      connects: e.connectsQty?.toString() ?? "",
+      clientId: e.clientId ?? "",
+      contractId: e.contractId ?? "",
+      milestoneId: e.milestoneId ?? "",
+      currency: e.currency,
+      ref: e.sourceRef ?? "",
+      evidence: e.evidence ?? "",
+      notes: e.notes ?? "",
+      reason: "",
+    });
+  }, [e, f, onClose]);
+
+  if (!e || !f) {
+    return (
+      <Modal open title="Edit ledger event" onClose={onClose}>
+        <Loading />
+      </Modal>
+    );
+  }
+  const set = <K extends keyof NonNullable<typeof f>>(k: K, v: NonNullable<typeof f>[K]) => setF({ ...f, [k]: v });
+  const isReversal = Boolean(e.reversesId);
+  const choices = stageChoicesFor(e.kind);
+  const client = options?.clients.find((c) => c._id === f.clientId);
+  const contract = client?.contracts.find((k) => k._id === f.contractId);
+
+  const save = () => {
+    const amountCents = parseMoney(f.amount);
+    if (!amountCents) return s.setError("Enter the USD amount.");
+    const effectiveAt = dayToMs(f.date);
+    if (!effectiveAt) return s.setError("Enter the date on Upwork.");
+    const connectsQty = parseCount(f.connects);
+    if (connectsQty === null) return s.setError("Connects must be a whole number.");
+    s.run(
+      () =>
+        update({
+          eventId,
+          amountCents,
+          effectiveAt,
+          stage: f.stage || undefined,
+          category: e.kind === "expense" ? f.category : undefined,
+          connectsQty: e.kind === "expense" && f.category === "connects_purchase" ? connectsQty : undefined,
+          clientId: (f.clientId || undefined) as Id<"clients"> | undefined,
+          contractId: (f.contractId || undefined) as Id<"contracts"> | undefined,
+          milestoneId: (f.milestoneId || undefined) as Id<"milestones"> | undefined,
+          currency: f.currency,
+          sourceRef: f.ref,
+          evidence: f.evidence,
+          notes: f.notes,
+          reason: f.reason || undefined,
+        }),
+      onClose,
+    );
+  };
+
+  return (
+    <Modal
+      open
+      width="max-w-3xl"
+      title={`Edit ${e.code} — ${e.category ? EXPENSE_CATEGORY.label(e.category) : FINANCE_KIND.label(e.kind)}`}
+      onClose={onClose}
+      footer={
+        <>
+          <OwnerDelete
+            what={e.code}
+            impact={{ kind: "financialEvent", id: eventId }}
+            description={<>This permanently removes {e.code} ({money(e.amountCents)}) from the ledger. Balances, earnings and every dashboard are recalculated without it.</>}
+            onDelete={(why) => remove({ eventId, reason: why })}
+            onDone={onClose}
+            variant="secondary"
+            size="md"
+          />
+          <span className="mr-auto" />
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={save} disabled={s.busy}>
+            Save changes
+          </Button>
+        </>
+      }
+    >
+      <OwnerOverrideNote>
+        Owner override: this edits the posted event in place instead of adding a reversal. Balances, earnings and dashboards recalculate from the new values, and the
+        change is recorded in the activity log.
+      </OwnerOverrideNote>
+      {isReversal ? (
+        <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+          This is the reversal of {e.reversesCode}. Its amount and stages follow the original — edit {e.reversesCode} to change them, or delete this reversal to undo it.
+        </p>
+      ) : (
+        e.reversedByCode && <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">Reversed by {e.reversedByCode}; that reversal follows any change to the amount.</p>
+      )}
+      <FormSection title="Amount & date">
+        <div className="grid gap-4 md:grid-cols-3">
+          <Field label="Amount (USD)" required>
+            <input className="input" disabled={isReversal} value={f.amount} onChange={(x) => set("amount", x.target.value)} />
+          </Field>
+          <Field label="Date on Upwork" required>
+            <input type="date" className="input" value={f.date} onChange={(x) => set("date", x.target.value)} />
+          </Field>
+          {!isReversal && choices.length > 0 && (
+            <Field label={e.kind === "expense" ? "Paid from" : e.kind === "refund" ? "Refunded out of" : e.kind === "opening_balance" ? "Balance stage" : "Released from"}>
+              <Select value={f.stage} onChange={(v) => set("stage", v)} options={choices} />
+            </Field>
+          )}
+          {!isReversal && e.kind === "expense" && (
+            <>
+              <Field label="Category" required>
+                <Select value={f.category} onChange={(v) => set("category", v)} options={EXPENSE_CATEGORY.list} />
+              </Field>
+              {f.category === "connects_purchase" && (
+                <Field label="Connects bought">
+                  <input className="input" value={f.connects} onChange={(x) => set("connects", x.target.value)} />
+                </Field>
+              )}
+            </>
+          )}
+        </div>
+      </FormSection>
+      {!isReversal && options && (
+        <FormSection title="Client & billing link">
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label="Client">
+              <Select
+                value={f.clientId}
+                onChange={(v) => setF({ ...f, clientId: v, contractId: "", milestoneId: "" })}
+                placeholder="None"
+                options={options.clients.map((c) => ({ value: c._id as string, label: `${c.name} (${c.code})` }))}
+              />
+            </Field>
+            <Field label="Contract">
+              <Select
+                value={f.contractId}
+                onChange={(v) => setF({ ...f, contractId: v, milestoneId: "" })}
+                placeholder="None"
+                options={(client?.contracts ?? []).map((k) => ({ value: k._id as string, label: `${k.code} ${k.title}` }))}
+              />
+            </Field>
+            {contract?.billing === "fixed" && (
+              <Field label="Milestone">
+                <Select
+                  value={f.milestoneId}
+                  onChange={(v) => set("milestoneId", v)}
+                  placeholder="None"
+                  options={contract.milestones.map((m) => ({ value: m._id as string, label: `${m.code} ${m.title}` }))}
+                />
+              </Field>
+            )}
+          </div>
+        </FormSection>
+      )}
+      <FormSection title="Reference & notes">
+        <div className="grid gap-4 md:grid-cols-3">
+          {!isReversal && (
+            <>
+              <Field label="Upwork reference ID">
+                <input className="input" value={f.ref} onChange={(x) => set("ref", x.target.value)} />
+              </Field>
+              <Field label="Original currency">
+                <input className="input" value={f.currency} onChange={(x) => set("currency", x.target.value)} />
+              </Field>
+              <Field label="Evidence">
+                <input className="input" value={f.evidence} onChange={(x) => set("evidence", x.target.value)} />
+              </Field>
+            </>
+          )}
+          <div className="md:col-span-3">
+            <Field label="Notes">
+              <input className="input" value={f.notes} onChange={(x) => set("notes", x.target.value)} />
+            </Field>
+          </div>
+          <div className="md:col-span-3">
+            <Field label="Reason for the change (activity log)">
+              <input className="input" value={f.reason} onChange={(x) => set("reason", x.target.value)} placeholder="Optional, e.g. amount corrected from the Upwork statement" />
+            </Field>
+          </div>
+        </div>
+      </FormSection>
+      <ErrorText>{s.error}</ErrorText>
+    </Modal>
+  );
+}
+
+// ── Owner: refund case edit / reopen / delete ─────────────────────────────
+
+type RefundCaseLite = { _id: Id<"refundCases">; code: string; requestedCents: number; reason: string; status: string; resolution?: string; contractId?: Id<"contracts"> };
+
+export function RefundCaseOwnerActions({ refundCase }: { refundCase: RefundCaseLite }) {
+  const isOwner = useIsOwner();
+  const reopen = useApiMutation(api.admin.reopenRefundCase);
+  const remove = useApiMutation(api.admin.deleteRefundCase);
+  const [editing, setEditing] = useState(false);
+  const [reopening, setReopening] = useState(false);
+  if (!isOwner) return null;
+  const settled = refundCase.status === "settled";
+  return (
+    <span className="inline-flex flex-wrap justify-end gap-1">
+      <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+        Edit
+      </Button>
+      {refundCase.status !== "requested" && (
+        <Button size="sm" variant="ghost" onClick={() => setReopening(true)}>
+          Reopen
+        </Button>
+      )}
+      <OwnerDelete
+        what={`refund case ${refundCase.code}`}
+        description={
+          settled ? (
+            <>This removes the case. The confirmed refund it settled stays in the ledger — delete that event separately if it was wrong.</>
+          ) : (
+            <>This removes the refund request. It was a risk indicator only, so balances don&apos;t change.</>
+          )
+        }
+        onDelete={(why) => remove({ refundCaseId: refundCase._id, reason: why })}
+      />
+      {editing && <EditRefundModal refundCase={refundCase} onClose={() => setEditing(false)} />}
+      {reopening && (
+        <Modal
+          open
+          title={`Reopen ${refundCase.code}?`}
+          onClose={() => setReopening(false)}
+          footer={
+            <>
+              <Button onClick={() => setReopening(false)}>Cancel</Button>
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  await reopen({ refundCaseId: refundCase._id });
+                  setReopening(false);
+                }}
+              >
+                Reopen
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-slate-700">
+            The case goes back to “requested”.
+            {settled ? " The confirmed refund event it posted is deleted, so earnings and balances return to what they were before the refund." : ""}
+          </p>
+        </Modal>
+      )}
+    </span>
+  );
+}
+
+function EditRefundModal({ refundCase, onClose }: { refundCase: RefundCaseLite; onClose: () => void }) {
+  const update = useApiMutation(api.admin.updateRefundCase);
+  const [amount, setAmount] = useState(centsToInput(refundCase.requestedCents));
+  const [reason, setReason] = useState(refundCase.reason);
+  const [resolution, setResolution] = useState(refundCase.resolution ?? "");
+  const s = useSubmit();
+  const save = () => {
+    const requestedCents = parseMoney(amount);
+    if (!requestedCents) return s.setError("Enter the amount the client asked for.");
+    s.run(() => update({ refundCaseId: refundCase._id, requestedCents, reason, resolution, contractId: refundCase.contractId }), onClose);
+  };
+  return (
+    <Modal
+      open
+      title={`Edit ${refundCase.code}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={save} disabled={s.busy}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <Field label="Requested (USD)" required>
+        <input className="input" value={amount} onChange={(e) => setAmount(e.target.value)} />
+      </Field>
+      <Field label="Reason" required>
+        <textarea className="input min-h-[60px]" value={reason} onChange={(e) => setReason(e.target.value)} />
+      </Field>
+      {refundCase.status !== "requested" && (
+        <Field label="Resolution note">
+          <input className="input" value={resolution} onChange={(e) => setResolution(e.target.value)} />
+        </Field>
+      )}
+      <p className="text-xs text-slate-500">To change a confirmed refund&apos;s amount, edit its ledger event.</p>
+      <ErrorText>{s.error}</ErrorText>
+    </Modal>
+  );
+}
+
 // ── CSV import ─────────────────────────────────────────────────────────────
 
 export function ImportModal({ onClose, onImported }: { onClose: () => void; onImported: (batchId: Id<"importBatches">) => void }) {
@@ -490,8 +828,15 @@ type BatchDetail = FunctionReturnType<typeof api.imports.batch>;
 type Row = BatchDetail["rows"][number];
 
 export function BatchReviewModal({ batchId, onClose }: { batchId: Id<"importBatches">; onClose: () => void }) {
-  const detail = useApiQuery(api.imports.batch, { batchId });
+  const detail = useApiQueryOrGone(api.imports.batch, { batchId });
   const approveMatched = useApiMutation(api.imports.approveMatched);
+  const isOwner = useIsOwner();
+  const reopenRow = useApiMutation(api.admin.reopenImportRow);
+  const deleteBatch = useApiMutation(api.admin.deleteImportBatch);
+  const [editingEvent, setEditingEvent] = useState<Id<"financialEvents"> | null>(null);
+  useEffect(() => {
+    if (detail === null) onClose();
+  }, [detail, onClose]);
   const [editing, setEditing] = useState<Row | null>(null);
   const [rejecting, setRejecting] = useState<Row | null>(null);
   const [notice, setNotice] = useState("");
@@ -507,7 +852,19 @@ export function BatchReviewModal({ batchId, onClose }: { batchId: Id<"importBatc
       onClose={onClose}
       footer={
         <>
+          {detail && (
+            <OwnerDelete
+              what={`import ${detail.batch.code}`}
+              description={<>This removes the import and its staged rows. Events already approved from it stay in the ledger (delete those individually if needed).</>}
+              onDelete={() => deleteBatch({ batchId })}
+              onDone={onClose}
+              askReason={false}
+              variant="secondary"
+              size="md"
+            />
+          )}
           {notice && <span className="mr-auto self-center text-sm text-slate-600">{notice}</span>}
+          {!notice && <span className="mr-auto" />}
           <Button onClick={onClose}>Close</Button>
           {detail?.canWrite && (
             <Button
@@ -591,6 +948,16 @@ export function BatchReviewModal({ batchId, onClose }: { batchId: Id<"importBatc
                           </Button>
                         </>
                       )}
+                      {isOwner && r.status === "rejected" && (
+                        <Button size="sm" variant="ghost" onClick={() => s.run(() => reopenRow({ rowId: r._id }), () => s.setError(""))}>
+                          Reopen
+                        </Button>
+                      )}
+                      {isOwner && r.status === "approved" && r.eventId && (
+                        <Button size="sm" variant="ghost" onClick={() => setEditingEvent(r.eventId!)}>
+                          Edit event
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -602,6 +969,7 @@ export function BatchReviewModal({ batchId, onClose }: { batchId: Id<"importBatc
       )}
       {editing && detail && <MatchRowModal row={editing} profileId={detail.batch.profileId} onClose={() => setEditing(null)} />}
       {rejecting && <RejectRowModal row={rejecting} onClose={() => setRejecting(null)} />}
+      {editingEvent && <EditEventModal eventId={editingEvent} onClose={() => setEditingEvent(null)} />}
     </Modal>
   );
 }

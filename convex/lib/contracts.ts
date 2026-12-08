@@ -197,15 +197,20 @@ export async function weekRow(ctx: QueryCtx, contractId: Id<"contracts">, weekSt
   )[0];
 }
 
-/** Billed weeks are frozen: their hours and rate can't change any more. */
-export async function assertWeekEditable(ctx: QueryCtx, contractId: Id<"contracts">, weekStart: number) {
+/**
+ * Billed weeks are frozen: their hours and rate can't change any more.
+ * The Owner may still correct them; returns true when that lock was overridden.
+ */
+export async function assertWeekEditable(ctx: QueryCtx, contractId: Id<"contracts">, weekStart: number, isOwner = false) {
   const w = await weekRow(ctx, contractId, weekStart);
-  if (!w) return;
+  if (!w) return false;
   const ledger = await contractLedger(ctx, contractId);
   const live = ledger.filter((e) => e.hourlyWeekId === w._id && (e.kind === "hourly_invoiced" || e.kind === "released"));
   if (live.reduce((s, e) => s + sign(e) * e.amountCents, 0) > 0) {
+    if (isOwner) return true;
     fail("That week is already billed on Upwork, so its hours are locked. Reverse the ledger event first if it was wrong.");
   }
+  return false;
 }
 
 /** Recompute one week from its daily entries at the terms in force for that week. */

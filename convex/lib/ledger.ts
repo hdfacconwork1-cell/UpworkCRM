@@ -179,32 +179,54 @@ const STAGE_LABEL: Record<Stage, string> = {
   bank: "bank",
 };
 
+/** A guard that fails, or (for the Owner) records that it was overridden. */
+export type Lock = (locked: boolean, message: string) => void;
+const strict: Lock = (locked, message) => {
+  if (locked) fail(message);
+};
+
+/** Owner-aware guard: the Owner passes every balance/state lock, and `overridden()` reports whether one was hit. */
+export function ownerLock(isOwner: boolean) {
+  let hit = false;
+  const lock: Lock = (locked, message) => {
+    if (!locked) return;
+    if (!isOwner) fail(message);
+    hit = true;
+  };
+  return { lock, overridden: () => hit };
+}
+
 // Money can't leave a stage it isn't in (SRS §7.1: no negative stage balances).
 async function assertCanLeave(
   ctx: QueryCtx,
   e: { fromStage?: Stage; amountCents: number; effectiveAt: number; profileId: Id<"upworkProfiles">; milestoneId?: Id<"milestones">; contractId?: Id<"contracts"> },
   contract: Doc<"contracts"> | null,
+  lock: Lock = strict,
 ) {
   const from = e.fromStage;
   if (!from) return;
   const money = (c: number) => `$${(c / 100).toFixed(2)}`;
   if ((from === "escrow" || from === "review") && e.milestoneId) {
     const pool = poolsOf(await eventsBy(ctx, "milestoneId", e.milestoneId))[from];
-    if (pool < e.amountCents) fail(`Only ${money(pool)} of this milestone is ${STAGE_LABEL[from]}.`);
+    lock(pool < e.amountCents, `Only ${money(pool)} of this milestone is ${STAGE_LABEL[from]}.`);
   } else if (from === "review" && contract?.billing === "hourly" && e.contractId) {
     const pool = poolsOf(await eventsBy(ctx, "contractId", e.contractId)).review;
-    if (pool < e.amountCents) fail(`Only ${money(pool)} of this contract is in review.`);
+    lock(pool < e.amountCents, `Only ${money(pool)} of this contract is in review.`);
   }
   const profileEvents = await eventsBy(ctx, "profileId", e.profileId);
   const atDate = poolsOf(profileEvents, e.effectiveAt)[from];
   const now = poolsOf(profileEvents)[from];
   const pool = Math.min(atDate, now);
-  if (pool < e.amountCents) {
-    fail(`The profile's ${STAGE_LABEL[from]} balance is only ${money(pool)}${atDate < now ? " on that date" : ""}. Record the earlier movements first.`);
-  }
+  lock(
+    pool < e.amountCents,
+    `The profile's ${STAGE_LABEL[from]} balance is only ${money(pool)}${atDate < now ? " on that date" : ""}. Record the earlier movements first.`,
+  );
 }
 
 export async function postEvent(ctx: MutationCtx, actor: Doc<"users">, input: PostInput) {
+  // Balance and state guards hold for everyone but the Owner; an Owner posting
+  // past one is flagged as an override in the audit trail.
+  const { lock, overridden } = ownerLock(actor.roles.includes("owner"));
   const amount = input.amountCents;
   if (!Number.isInteger(amount) || amount <= 0) fail("Enter an amount above $0.");
   if (!Number.isFinite(input.effectiveAt)) fail("Enter the transaction date.");
@@ -217,7 +239,7 @@ export async function postEvent(ctx: MutationCtx, actor: Doc<"users">, input: Po
         .withIndex("by_source", (q) => q.eq("profileId", input.profileId).eq("sourceRef", sourceRef))
         .collect()
     ).find((e) => !e.reversesId);
-    if (dup) fail(`Upwork reference ${sourceRef} is already recorded as ${dup.code}.`);
+    lock(Boolean(dup), `Upwork reference ${sourceRef} is already recorded as ${dup?.code}.`);
   }
 
   // Resolve and cross-check links: milestone → contract → client → profile.
@@ -252,7 +274,7 @@ export async function postEvent(ctx: MutationCtx, actor: Doc<"users">, input: Po
     case "submitted":
       if (!milestone) fail("Link the milestone this money belongs to.");
       if (contract?.billing !== "fixed") fail("Escrow applies to fixed-price milestones only.");
-      if (milestone.cancelledAt) fail("That milestone was cancelled.");
+      lock(Boolean(milestone.cancelledAt), "That milestone was cancelled.");
       break;
     case "hourly_invoiced":
       if (contract?.billing !== "hourly") fail("Link the hourly contract this invoice belongs to.");
@@ -279,18 +301,16 @@ export async function postEvent(ctx: MutationCtx, actor: Doc<"users">, input: Po
   if (milestone && (input.kind === "funded" || (input.kind === "released" && !from))) {
     const m = milestoneMoney(await eventsBy(ctx, "milestoneId", milestone._id));
     const already = input.kind === "funded" ? m.fundedCents : m.releasedCents;
-    if (already + amount > milestone.amountCents) {
-      fail(`That would take this milestone above its ${`$${(milestone.amountCents / 100).toFixed(2)}`} value.`);
-    }
+    lock(already + amount > milestone.amountCents, `That would take this milestone above its ${`$${(milestone.amountCents / 100).toFixed(2)}`} value.`);
   }
   // A clearing or fee can't exceed what's left pending on its release.
   if (related && from === "pending") {
     const linked = await ctx.db.query("financialEvents").withIndex("by_related", (q) => q.eq("relatedEventId", related._id)).collect();
     const used = linked.filter((e) => e.fromStage === "pending" || e.toStage === "pending").reduce((s, e) => s + (e.fromStage === "pending" ? e.amountCents : -e.amountCents), 0);
     const left = related.amountCents - used;
-    if (amount > left) fail(`Only $${(left / 100).toFixed(2)} of ${related.code} is still pending.`);
+    lock(amount > left, `Only $${(left / 100).toFixed(2)} of ${related.code} is still pending.`);
   }
-  await assertCanLeave(ctx, { fromStage: from, amountCents: amount, effectiveAt: input.effectiveAt, profileId: input.profileId, milestoneId: milestone?._id, contractId }, contract);
+  await assertCanLeave(ctx, { fromStage: from, amountCents: amount, effectiveAt: input.effectiveAt, profileId: input.profileId, milestoneId: milestone?._id, contractId }, contract, lock);
 
   const code = await nextCode(ctx, "FIN", { yearly: true });
   const eventId = await ctx.db.insert("financialEvents", {
@@ -327,6 +347,7 @@ export async function postEvent(ctx: MutationCtx, actor: Doc<"users">, input: Po
     clientId,
     summary: `${code}: ${input.kind.replace("_", " ")}${input.category ? ` (${input.category.replace("_", " ")})` : ""} $${(amount / 100).toFixed(2)}${sourceRef ? ` · ref ${sourceRef}` : ""}`,
     after: { kind: input.kind, from, to, amountCents: amount, sourceRef, importBatchId: input.importBatchId },
+    override: overridden(),
   });
   return { eventId, code };
 }

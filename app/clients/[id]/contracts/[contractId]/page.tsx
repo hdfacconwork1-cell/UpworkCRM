@@ -1,7 +1,8 @@
 "use client";
 
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Pause, Pencil, Play, Plus } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Pause, Pencil, Play, Plus, RotateCcw } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Fragment, use, useState, type ReactNode } from "react";
 import {
   CancelMilestoneModal,
@@ -14,7 +15,8 @@ import {
   TimeEntryModal,
   TrialOutcomeModal,
 } from "@/components/delivery/ClientModals";
-import { RecordEventModal, RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
+import { EditEventModal, RecordEventModal, RefundCaseOwnerActions, RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
+import { DeletedRecord, OwnerDelete, OwnerOverrideNote } from "@/components/OwnerActions";
 import { RequireCap } from "@/components/RequireCap";
 import { Badge, Button, Card, cn, EmptyState, formatDateTime, Loading, PageHeader, Stat } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
@@ -38,7 +40,7 @@ import {
   WEEK_STATUS,
   contractStatusLabel,
 } from "@/lib/labels";
-import { useApiMutation, useApiQuery } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQueryOrGone, useIsOwner } from "@/lib/session";
 import type { FunctionReturnType } from "convex/server";
 
 type Detail = FunctionReturnType<typeof api.contracts.detail>;
@@ -55,24 +57,31 @@ const mondayOf = (ms: number) => {
 const weekdayName = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 
 export default function ContractDetailsPage({ params }: { params: Promise<{ id: string; contractId: string }> }) {
-  const { contractId } = use(params);
+  const { id, contractId } = use(params);
   return (
     <RequireCap cap="clients.read">
-      <ContractDetails contractId={contractId as Id<"contracts">} />
+      <ContractDetails clientId={id} contractId={contractId as Id<"contracts">} />
     </RequireCap>
   );
 }
 
-function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
-  const d = useApiQuery(api.contracts.detail, { contractId });
+function ContractDetails({ clientId, contractId }: { clientId: string; contractId: Id<"contracts"> }) {
+  const d = useApiQueryOrGone(api.contracts.detail, { contractId });
   const resume = useApiMutation(api.contracts.resume);
+  const reopen = useApiMutation(api.admin.reopenContract);
+  const removeContract = useApiMutation(api.admin.deleteContract);
+  const isOwner = useIsOwner();
+  const router = useRouter();
   const [tab, setTab] = useState<Tab>("overview");
   const [modal, setModal] = useState<null | "edit" | "pause" | "rate" | "end" | "trial">(null);
   const [error, setError] = useState<string | null>(null);
 
+  if (d === null) return <DeletedRecord what="contract" backHref={`/clients/${clientId}`} backLabel="Back to the client" />;
   if (!d) return <Loading />;
   const k = d.contract;
   const open = k.status !== "ended";
+  // The Owner can still change a closed contract (logged as an override).
+  const editable = open || isOwner;
   const hourly = k.billing === "hourly";
   const items = hourly ? d.weeks.length : d.milestones.filter((m) => !m.cancelledAt).length;
 
@@ -96,6 +105,15 @@ function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
     }
   };
 
+  const doReopen = async () => {
+    setError(null);
+    try {
+      await reopen({ contractId });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
   return (
     <>
       <Link href={`/clients/${d.client._id}`} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-brand-700">
@@ -108,12 +126,12 @@ function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
         actions={
           d.can.write && (
             <>
-              {open && (
+              {editable && (
                 <Button onClick={() => setModal("edit")}>
                   <Pencil size={14} /> Edit
                 </Button>
               )}
-              {hourly && open && (
+              {hourly && editable && (
                 <Button onClick={() => setModal("rate")}>Change rate</Button>
               )}
               {k.status === "active" && (
@@ -126,7 +144,7 @@ function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
                   <Play size={14} /> Resume
                 </Button>
               )}
-              {k.engagement !== "actual_contract" && open && (
+              {k.engagement !== "actual_contract" && editable && (
                 <Button onClick={() => setModal("trial")}>Trial outcome</Button>
               )}
               {open && (
@@ -134,6 +152,22 @@ function ContractDetails({ contractId }: { contractId: Id<"contracts"> }) {
                   Complete / end
                 </Button>
               )}
+              {!open && isOwner && (
+                <>
+                  <Button onClick={() => setModal("end")}>Edit closure</Button>
+                  <Button onClick={doReopen} title="Owner: undo the closure">
+                    <RotateCcw size={14} /> Reopen
+                  </Button>
+                </>
+              )}
+              <OwnerDelete
+                what={`contract ${k.code}`}
+                impact={{ kind: "contract", id: contractId }}
+                onDelete={(why) => removeContract({ contractId, reason: why })}
+                onDone={() => router.push(`/clients/${d.client._id}`)}
+                variant="secondary"
+                size="md"
+              />
             </>
           )
         }
@@ -366,7 +400,10 @@ function Milestones({ d }: { d: Detail }) {
   const [expanded, setExpanded] = useState<Id<"milestones"> | null>(null);
   const live = d.milestones.filter((m) => !m.cancelledAt);
   const planned = live.reduce((s, m) => s + m.amountCents, 0);
-  const canPlan = d.can.plan && k.status !== "ended";
+  const isOwner = useIsOwner();
+  const canPlan = d.can.plan && (k.status !== "ended" || isOwner);
+  const restore = useApiMutation(api.admin.restoreMilestone);
+  const removeMilestone = useApiMutation(api.admin.deleteMilestone);
 
   return (
     <>
@@ -470,7 +507,23 @@ function Milestones({ d }: { d: Detail }) {
                         )}
                       </td>
                     </tr>
-                    {!cancelled && (d.can.plan || d.can.finance) && (
+                    {(!cancelled || isOwner) && (d.can.plan || d.can.finance) && (
+                      cancelled ? (
+                      <tr className="border-t-0">
+                        <td colSpan={9} className="pt-0">
+                          <div className="flex flex-wrap gap-1">
+                            <Button size="sm" variant="ghost" onClick={() => restore({ milestoneId: m._id })}>
+                              <RotateCcw size={12} /> Restore
+                            </Button>
+                            <OwnerDelete
+                              what={`milestone ${m.code}`}
+                              impact={{ kind: "milestone", id: m._id }}
+                              onDelete={(why) => removeMilestone({ milestoneId: m._id, reason: why })}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                      ) : (
                       <tr className="border-t-0">
                         <td colSpan={9} className="pt-0">
                           <div className="flex flex-wrap gap-1">
@@ -491,6 +544,11 @@ function Milestones({ d }: { d: Detail }) {
                                     </Button>
                                   </>
                                 )}
+                                {approved && isOwner && (
+                                  <Button size="sm" onClick={() => setDelivery({ m, kind: "revision_requested" })} title="Owner: reopens an approved milestone">
+                                    Log revision
+                                  </Button>
+                                )}
                                 {!m.workCompletedAt && (
                                   <Button size="sm" onClick={() => setDelivery({ m, kind: "work_completed" })}>
                                     Mark work completed
@@ -499,13 +557,19 @@ function Milestones({ d }: { d: Detail }) {
                                 <Button size="sm" variant="ghost" onClick={() => setEditing(m)}>
                                   Edit
                                 </Button>
-                                {s.fundedCents === 0 && s.releasedCents === 0 && (
+                                {(isOwner || (s.fundedCents === 0 && s.releasedCents === 0)) && (
                                   <Button size="sm" variant="ghost" onClick={() => setCancelling(m)}>
                                     Cancel
                                   </Button>
                                 )}
                               </>
                             )}
+                            <OwnerDelete
+                              what={`milestone ${m.code}`}
+                              impact={{ kind: "milestone", id: m._id }}
+                              description={<>This permanently removes {m.code} “{m.title}”, its delivery history and every ledger event linked to it. Contract totals and dashboards recalculate without it.</>}
+                              onDelete={(why) => removeMilestone({ milestoneId: m._id, reason: why })}
+                            />
                             {d.can.finance && (
                               <>
                                 <span className="mx-1 self-center text-[11px] uppercase tracking-wide text-slate-400">Finance</span>
@@ -530,6 +594,7 @@ function Milestones({ d }: { d: Detail }) {
                           </div>
                         </td>
                       </tr>
+                      )
                     )}
                     {show && (
                       <tr>
@@ -574,6 +639,7 @@ function Milestones({ d }: { d: Detail }) {
 }
 
 function MilestoneTimeline({ m }: { m: Milestone }) {
+  const removeActivity = useApiMutation(api.admin.deleteMilestoneActivity);
   if (m.activity.length === 0 && !m.notes) return <p className="text-xs text-slate-500">No submissions or revisions recorded yet.</p>;
   return (
     <div className="space-y-1.5 text-xs">
@@ -585,6 +651,13 @@ function MilestoneTimeline({ m }: { m: Milestone }) {
             <Badge tone={MILESTONE_ACTIVITY.tone(a.kind)}>{MILESTONE_ACTIVITY.label(a.kind)}</Badge>
             <span className="text-slate-700">{a.note}</span>
             <span className="text-slate-400">· {a.byName}</span>
+            <OwnerDelete
+              what="this delivery entry"
+              label=""
+              askReason={false}
+              description={<>This removes the “{MILESTONE_ACTIVITY.label(a.kind)}” entry of {formatDay(a.at)}. The milestone&apos;s submitted / approved dates are rebuilt from the entries left.</>}
+              onDelete={() => removeActivity({ activityId: a._id })}
+            />
           </li>
         ))}
       </ul>
@@ -602,10 +675,13 @@ function Timesheets({ d }: { d: Detail }) {
   const [entry, setEntry] = useState<{ entry?: Week["entries"][number]; date?: number } | null>(null);
   const [recording, setRecording] = useState<{ w: Week; kind: "hourly_invoiced" | "released" | "cleared" | "refund" } | null>(null);
   const week = d.weeks.find((w) => w.weekStart === weekStart);
-  const canLog = d.can.plan && k.status === "active";
+  const isOwner = useIsOwner();
+  const removeWeek = useApiMutation(api.admin.deleteHourlyWeek);
+  // The Owner logs on paused/closed contracts and corrects billed weeks (logged as an override).
+  const canLog = d.can.plan && (k.status === "active" || isOwner);
   const days = Array.from({ length: 7 }, (_, i) => weekStart + i * DAY);
   const legacy = week && week.entries.length === 0 && week.minutes > 0;
-  const editable = canLog && !(week && (week.state.billed || week.state.releasedCents > 0));
+  const editable = canLog && (isOwner || !(week && (week.state.billed || week.state.releasedCents > 0)));
 
   return (
     <div className="grid gap-4 lg:grid-cols-5">
@@ -700,9 +776,14 @@ function Timesheets({ d }: { d: Detail }) {
             This week was logged as a weekly total. Logging a day converts it into daily entries.
           </p>
         )}
-        {week?.state.billed && (
-          <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Billed on Upwork — locked. Corrections go through Finance as a reversal or refund.</p>
-        )}
+        {week?.state.billed &&
+          (isOwner ? (
+            <div className="border-t border-slate-100 px-4 py-2">
+              <OwnerOverrideNote>Billed on Upwork. Locked for everyone else; your edits re-price the week and are logged as an override. The ledger amount doesn&apos;t change by itself.</OwnerOverrideNote>
+            </div>
+          ) : (
+            <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Billed on Upwork — locked. Corrections go through Finance as a reversal or refund.</p>
+          ))}
         {k.status === "paused" && <p className="border-t border-slate-100 px-4 py-2 text-xs text-amber-800">Contract paused — resume it to log hours.</p>}
       </Card>
 
@@ -739,6 +820,11 @@ function Timesheets({ d }: { d: Detail }) {
                         {w.state.status === "available" || w.state.status === "paid" ? `Cleared${w.state.paidCents ? ` · ${money(w.state.paidCents)} paid out` : ""}` : `${w.state.expectedIsActual ? "" : "Est. "}${formatDay(w.state.expectedAvailableAt)}`}
                       </div>
                       {w.state.refs.length > 0 && <div className="font-mono text-[10px] text-slate-400">{w.state.refs.join(", ")}</div>}
+                      <OwnerDelete
+                        what={`the week of ${formatDay(w.weekStart)}`}
+                        description={<>This removes the week&apos;s hours and daily entries. Ledger events for it stay, linked to the contract.</>}
+                        onDelete={(why) => removeWeek({ weekId: w._id, reason: why })}
+                      />
                     </td>
                   </tr>
                   {d.can.finance && w.state.status !== "draft" && w.state.status !== "available" && w.state.status !== "paid" && (
@@ -796,6 +882,8 @@ function Timesheets({ d }: { d: Detail }) {
 // ── Financial activity ──────────────────────────────────────────────────────
 
 function Finance({ d }: { d: Detail }) {
+  const isOwner = useIsOwner();
+  const [editingEvent, setEditingEvent] = useState<Id<"financialEvents"> | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [resolving, setResolving] = useState<{ _id: Id<"refundCases">; code: string; requestedCents: number } | null>(null);
   const openRefunds = d.refundCases.filter((r) => r.status === "requested").reduce((s, r) => s + r.requestedCents, 0);
@@ -830,11 +918,14 @@ function Finance({ d }: { d: Detail }) {
                   <div className="text-xs text-slate-500">
                     {formatDay(r.requestedAt)} · {r.reason}
                   </div>
-                  {d.can.finance && r.status === "requested" && (
-                    <Button size="sm" variant="ghost" className="mt-1" onClick={() => setResolving(r)}>
-                      Resolve
-                    </Button>
-                  )}
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {d.can.finance && r.status === "requested" && (
+                      <Button size="sm" variant="ghost" onClick={() => setResolving(r)}>
+                        Resolve
+                      </Button>
+                    )}
+                    <RefundCaseOwnerActions refundCase={r} />
+                  </div>
                 </li>
               ))}
             </ul>
@@ -862,6 +953,7 @@ function Finance({ d }: { d: Detail }) {
                 <th className="text-right">Amount</th>
                 <th>Upwork ref</th>
                 <th>By</th>
+                {isOwner && <th />}
               </tr>
             </thead>
             <tbody>
@@ -885,6 +977,13 @@ function Finance({ d }: { d: Detail }) {
                   </td>
                   <td className="font-mono text-xs">{e.sourceRef ?? "—"}</td>
                   <td className="text-xs text-slate-500">{e.createdByName}</td>
+                  {isOwner && (
+                    <td className="text-right">
+                      <Button size="sm" variant="ghost" onClick={() => setEditingEvent(e._id)}>
+                        <Pencil size={12} /> Edit
+                      </Button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -894,6 +993,7 @@ function Finance({ d }: { d: Detail }) {
 
       {requesting && <RequestRefundModal clientId={d.client._id} contracts={[d.contract]} onClose={() => setRequesting(false)} />}
       {resolving && <ResolveRefundModal refundCase={resolving} onClose={() => setResolving(null)} />}
+      {editingEvent && <EditEventModal eventId={editingEvent} onClose={() => setEditingEvent(null)} />}
     </div>
   );
 }

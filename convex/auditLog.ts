@@ -11,6 +11,7 @@ export const recent = authedQuery({
     from: v.optional(v.number()),
     to: v.optional(v.number()), // inclusive day (UTC midnight)
     search: v.optional(v.string()),
+    overridesOnly: v.optional(v.boolean()), // Owner overrides and Owner-only actions
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -29,6 +30,7 @@ export const recent = authedQuery({
     const events = await base.order("desc").take(3000);
     const term = args.search?.trim().toLowerCase();
     const rows = events
+      .filter((e) => !args.overridesOnly || e.override)
       .filter((e) => !args.entityType || e.entityType === args.entityType)
       .filter((e) => !args.action || e.action.startsWith(args.action))
       .filter((e) => {
@@ -57,6 +59,7 @@ export const securitySummary = authedQuery({
       signIns: await count("auth.signed_in"),
       settingsChanges: (await count("settings.updated")) + (await count("settings.timing_published")),
       exports: await count("backup.exported"),
+      ownerOverrides: (await ctx.db.query("auditEvents").withIndex("by_at", (q) => q.gte("at", since)).collect()).filter((e) => e.override).length,
     };
   },
 });

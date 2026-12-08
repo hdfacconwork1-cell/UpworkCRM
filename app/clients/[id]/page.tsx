@@ -6,7 +6,8 @@ import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, Pencil, Plus } from
 import Link from "next/link";
 import { use, useState, type ReactNode } from "react";
 import { ClientProfileModal, ContractModal, MilestoneModal, type ClientDetail, type ContractRow } from "@/components/delivery/ClientModals";
-import { RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
+import { EditEventModal, RefundCaseOwnerActions, RequestRefundModal, ResolveRefundModal } from "@/components/finance/FinanceModals";
+import { DeletedRecord, OwnerDelete } from "@/components/OwnerActions";
 import { RequireCap } from "@/components/RequireCap";
 import { Badge, Button, Card, cn, EmptyState, formatDateTime, Loading, PageHeader, Stat } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
@@ -26,7 +27,8 @@ import {
   PROJECT_STAGE,
   contractStatusLabel,
 } from "@/lib/labels";
-import { useApiQuery } from "@/lib/session";
+import { useApiMutation, useApiQuery, useApiQueryOrGone, useIsOwner } from "@/lib/session";
+import { useRouter } from "next/navigation";
 
 type Tab = "overview" | "contracts" | "activity";
 
@@ -40,11 +42,14 @@ export default function ClientDetailsPage({ params }: { params: Promise<{ id: st
 }
 
 function ClientDetails({ clientId }: { clientId: Id<"clients"> }) {
-  const detail = useApiQuery(api.clients.get, { clientId });
+  const detail = useApiQueryOrGone(api.clients.get, { clientId });
+  const removeClient = useApiMutation(api.admin.deleteClient);
+  const router = useRouter();
   const [tab, setTab] = useState<Tab>("overview");
   const [editing, setEditing] = useState(false);
   const [addingContract, setAddingContract] = useState(false);
 
+  if (detail === null) return <DeletedRecord what="client" backHref="/clients" backLabel="Back to all clients" />;
   if (!detail) return <Loading />;
   const c = detail.client;
 
@@ -60,6 +65,20 @@ function ClientDetails({ clientId }: { clientId: Id<"clients"> }) {
         actions={
           detail.canWrite && (
             <>
+              <OwnerDelete
+                what={`client ${c.code} (${c.name})`}
+                impact={{ kind: "client", id: clientId }}
+                description={
+                  <>
+                    This permanently removes {c.name} with all of its contracts, milestones, timesheets, projects, refund cases and ledger events. Earnings, balances and
+                    every dashboard are recalculated without them. The lead goes back to Won.
+                  </>
+                }
+                onDelete={(why) => removeClient({ clientId, reason: why })}
+                onDone={() => router.push("/clients")}
+                variant="secondary"
+                size="md"
+              />
               <Button onClick={() => setEditing(true)}>
                 <Pencil size={14} /> Edit client
               </Button>
@@ -322,6 +341,7 @@ function ContractPanel({
   const href = `/clients/${clientId}/contracts/${k._id}`;
   const fixed = k.billing === "fixed";
   const m = k.money;
+  const isOwner = useIsOwner();
   return (
     <section className={cn("overflow-hidden rounded-xl border bg-white shadow-sm", expanded ? "border-brand-200" : "border-slate-200")}>
       <button type="button" onClick={onToggle} aria-expanded={expanded} className="flex w-full flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-left hover:bg-slate-50">
@@ -363,7 +383,7 @@ function ContractPanel({
               {m.refundedCents > 0 && <span className="text-red-700"> · Refunded {money(m.refundedCents)}</span>}
             </span>
             <span className="flex gap-2">
-              {fixed && canPlan && k.status !== "ended" && (
+              {fixed && canPlan && (k.status !== "ended" || isOwner) && (
                 <Button size="sm" onClick={onAddMilestone}>
                   <Plus size={12} /> Add milestone
                 </Button>
@@ -555,6 +575,8 @@ function TransactionHistory({ k }: { k: ContractRow }) {
 
 function Activity({ detail }: { detail: ClientDetail }) {
   const fin = useApiQuery(api.finance.clientFinance, { clientId: detail.client._id });
+  const isOwner = useIsOwner();
+  const [editingEvent, setEditingEvent] = useState<Id<"financialEvents"> | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [resolving, setResolving] = useState<{ _id: Id<"refundCases">; code: string; requestedCents: number } | null>(null);
   return (
@@ -612,11 +634,14 @@ function Activity({ detail }: { detail: ClientDetail }) {
                   <Badge tone={REFUND_STATUS.tone(r.status)}>{REFUND_STATUS.label(r.status)}</Badge>
                 </div>
                 <div className="text-xs text-slate-500">{r.reason}</div>
-                {fin.canResolveRefund && r.status === "requested" && (
-                  <Button size="sm" variant="ghost" className="mt-1" onClick={() => setResolving(r)}>
-                    Resolve
-                  </Button>
-                )}
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {fin.canResolveRefund && r.status === "requested" && (
+                    <Button size="sm" variant="ghost" onClick={() => setResolving(r)}>
+                      Resolve
+                    </Button>
+                  )}
+                  <RefundCaseOwnerActions refundCase={r} />
+                </div>
               </li>
             ))}
           </ul>
@@ -638,6 +663,7 @@ function Activity({ detail }: { detail: ClientDetail }) {
                 <th>Contract / milestone</th>
                 <th className="text-right">Amount</th>
                 <th>Upwork ref</th>
+                {isOwner && <th />}
               </tr>
             </thead>
             <tbody>
@@ -659,6 +685,13 @@ function Activity({ detail }: { detail: ClientDetail }) {
                     {money(e.amountCents)}
                   </td>
                   <td className="font-mono text-xs">{e.sourceRef ?? "—"}</td>
+                  {isOwner && (
+                    <td className="text-right">
+                      <Button size="sm" variant="ghost" onClick={() => setEditingEvent(e._id)}>
+                        <Pencil size={12} /> Edit
+                      </Button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -669,6 +702,7 @@ function Activity({ detail }: { detail: ClientDetail }) {
         <RequestRefundModal clientId={detail.client._id} contracts={detail.contracts} onClose={() => setRequesting(false)} />
       )}
       {resolving && <ResolveRefundModal refundCase={resolving} onClose={() => setResolving(null)} />}
+      {editingEvent && <EditEventModal eventId={editingEvent} onClose={() => setEditingEvent(null)} />}
       <Card title="Activity" className="lg:col-span-2">
         {detail.activity.length === 0 ? (
           <EmptyState>No activity yet.</EmptyState>

@@ -14,7 +14,8 @@ import {
   todayIso,
 } from "@/lib/format";
 import { BID_SOURCE, BOOST_STATUS, JOB_AVAILABILITY, PROPOSAL_STATUS } from "@/lib/labels";
-import { errorMessage, useApiMutation, useApiQuery, useMe } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQueryOrGone, useIsOwner, useMe } from "@/lib/session";
+import { OwnerDelete } from "../OwnerActions";
 import { Button, ErrorText, Field, Loading, Modal } from "../ui";
 import {
   FormSection,
@@ -57,17 +58,19 @@ const EMPTY = {
 
 export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: () => void }) {
   const editing = Boolean(bidId);
-  const bid = useApiQuery(api.bids.get, bidId ? { bidId } : "skip");
+  const bid = useApiQueryOrGone(api.bids.get, bidId ? { bidId } : "skip");
   const me = useMe();
   const profiles = useProfiles();
   const team = useTeam();
   const actForOthers = useCanActForOthers();
+  const isOwner = useIsOwner();
   const router = useRouter();
 
   const create = useApiMutation(api.bids.create);
   const update = useApiMutation(api.bids.update);
   const correct = useApiMutation(api.bids.correctOriginals);
   const toLead = useApiMutation(api.bids.convertToLead);
+  const remove = useApiMutation(api.admin.deleteBid);
 
   const [f, setF] = useState(EMPTY);
   const set = <K extends keyof typeof EMPTY>(k: K, v: (typeof EMPTY)[K]) => setF((p) => ({ ...p, [k]: v }));
@@ -76,6 +79,11 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(!editing);
+
+  // Deleted (by the Owner, here or elsewhere): nothing left to edit.
+  useEffect(() => {
+    if (bid === null) onClose();
+  }, [bid, onClose]);
 
   useEffect(() => {
     if (!bid || loaded) return;
@@ -109,7 +117,8 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
     if (!editing && !f.profileId && profiles.length) set("profileId", profiles[0]!._id);
   }, [editing, f.profileId, profiles]);
 
-  const originalsLocked = editing && !correcting;
+  // The Owner edits every field directly; others correct originals with a reason.
+  const originalsLocked = editing && !correcting && !isOwner;
   const canCorrect = actForOthers;
 
   const counts = {
@@ -173,7 +182,9 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
           bidderId: (f.bidderId || undefined) as Id<"users"> | undefined,
         });
       } else {
-        if (correcting) {
+        if (isOwner) {
+          await correct({ bidId, ...originals, bidderId: (f.bidderId || undefined) as Id<"users"> | undefined, reason: reason.trim() || undefined });
+        } else if (correcting) {
           if (!reason.trim()) throw new Error("reason");
           await correct({ bidId, ...originals, reason });
         }
@@ -210,7 +221,7 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
     }
   };
 
-  const bidders = team.filter((u) => u.status === "active" && u.roles.includes("bidder"));
+  const bidders = team.filter((u) => (u.status === "active" && u.roles.includes("bidder")) || u._id === f.bidderId);
 
   return (
     <Modal
@@ -220,6 +231,21 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
       onClose={onClose}
       footer={
         <>
+          {editing && bid && (
+            <OwnerDelete
+              what={`bid ${bid.code}`}
+              description={
+                <>
+                  This permanently removes {bid.code} and its Connects from every total.
+                  {bid.lead ? ` Lead ${bid.lead.code} stays, without the link back to this bid.` : ""}
+                </>
+              }
+              onDelete={(why) => remove({ bidId: bid._id, reason: why })}
+              onDone={onClose}
+              variant="secondary"
+              size="md"
+            />
+          )}
           <span className="mr-auto self-center text-xs text-slate-500">
             {editing && bid?.lead ? `Linked: ${bid.code} → ${bid.lead.code}` : "Bid ID is assigned on save and never reused."}
           </span>
@@ -239,7 +265,9 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
             hint={
               originalsLocked
                 ? "Submission details are read-only after saving"
-                : correcting
+                : editing && isOwner
+                  ? "Owner: every field is editable — changes are logged as an override"
+                  : correcting
                   ? "Correcting originals — logged with your reason"
                   : undefined
             }
@@ -284,8 +312,8 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
               <Field label="Proposal source" required>
                 <Select value={f.source} disabled={originalsLocked} onChange={(v) => set("source", v)} options={BID_SOURCE.list} />
               </Field>
-              {actForOthers && !editing && (
-                <Field label="Bidder" hint="Who gets credit for this bid">
+              {((actForOthers && !editing) || (editing && isOwner)) && (
+                <Field label="Bidder" hint={editing ? "Re-crediting also moves the linked lead and client" : "Who gets credit for this bid"}>
                   <Select
                     value={f.bidderId}
                     onChange={(v) => set("bidderId", v)}
@@ -295,7 +323,12 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
                 </Field>
               )}
             </div>
-            {editing && canCorrect && (
+            {editing && isOwner && (
+              <Field label="Note for the activity log">
+                <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Optional, e.g. wrong profile selected" />
+              </Field>
+            )}
+            {editing && canCorrect && !isOwner && (
               <div className="rounded-lg bg-slate-50 p-3">
                 {correcting ? (
                   <Field label="Reason for correcting original details" required>
@@ -338,7 +371,7 @@ export function BidFormModal({ bidId, onClose }: { bidId?: Id<"bids">; onClose: 
                       Open lead <ArrowRight size={13} />
                     </Button>
                   ) : (
-                    <Button size="sm" variant="primary" disabled={!REPLIED.has(f.proposalStatus) || busy} onClick={convert}>
+                    <Button size="sm" variant="primary" disabled={(!REPLIED.has(f.proposalStatus) && !isOwner) || busy} onClick={convert}>
                       Convert to lead <ArrowRight size={13} />
                     </Button>
                   )}

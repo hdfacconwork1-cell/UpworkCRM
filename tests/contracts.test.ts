@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { addProfile, addUser, setup } from "./helpers";
@@ -176,6 +176,18 @@ describe("Fixed-price milestones", () => {
 
 describe("Pause, resume and end", () => {
   test("pausing stops new hours and puts unsubmitted work at risk until resumed", async () => {
+    // At-risk counts work due out this month: pin the clock to the 3rd so the
+    // milestone's payout (target + review + hold) always lands in the same month.
+    const now = new Date();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 3, 12));
+    try {
+      await pauseScenario();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  async function pauseScenario() {
     const { t, owner, fixedId, hourlyId, detail, milestone, entry } = await world();
     await milestone("Episode 1", 50000);
     const before = (await detail(fixedId)).forecast;
@@ -190,7 +202,7 @@ describe("Pause, resume and end", () => {
     await t.mutation(api.contracts.resume, { sessionToken: owner, contractId: hourlyId });
     expect((await detail(fixedId)).forecast).toMatchObject({ atRiskCents: before.atRiskCents, expectedThisMonthCents: before.expectedThisMonthCents });
     await entry(hourlyId, today() - D, 60);
-  });
+  }
 
   test("ending early cancels only unperformed work, keeps receivables and marks the opportunity", async () => {
     const { t, owner, fin, pm, clientId, fixedId, detail, milestone, rec } = await world();
@@ -293,11 +305,11 @@ describe("Permission boundaries", () => {
   });
 
   test("major contract edits need a reason, and the reason is audited", async () => {
-    const { t, owner, fixedId, detail } = await world();
+    const { t, pm, fixedId, detail } = await world();
     const k = (await detail(fixedId)).contract;
     const base = { title: k.title, engagement: k.engagement, billing: k.billing, relationship: k.relationship, startAt: k.startAt };
-    expect(await err(t.mutation(api.clients.updateContract, { sessionToken: owner, contractId: fixedId, ...base, agreedValueCents: 150000 }))).toMatch(/reason/i);
-    await t.mutation(api.clients.updateContract, { sessionToken: owner, contractId: fixedId, ...base, agreedValueCents: 150000, reason: "Scope extended to 3 videos" });
+    expect(await err(t.mutation(api.clients.updateContract, { sessionToken: pm.token, contractId: fixedId, ...base, agreedValueCents: 150000 }))).toMatch(/reason/i);
+    await t.mutation(api.clients.updateContract, { sessionToken: pm.token, contractId: fixedId, ...base, agreedValueCents: 150000, reason: "Scope extended to 3 videos" });
     const h = (await detail(fixedId)).history;
     expect(h.some((e) => e.reason === "Scope extended to 3 videos")).toBe(true);
   });

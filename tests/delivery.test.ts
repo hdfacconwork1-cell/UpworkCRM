@@ -119,14 +119,14 @@ describe("Contracts (SRS §4.6)", () => {
   });
 
   test("trial rejected → opportunity becomes Lost Potential and the trial ends", async () => {
-    const { t, owner, leadId, clientId, contractId } = await clientWorld("paid_trial");
+    const { t, owner, pm, leadId, clientId, contractId } = await clientWorld("paid_trial");
     await t.mutation(api.clients.setTrialOutcome, { sessionToken: owner, contractId, outcome: "rejected" });
     const lead = await t.query(api.leads.get, { sessionToken: owner, leadId });
     expect(lead.opportunity?.status).toBe("lost");
     expect(lead.opportunity?.lostReason).toBe("Trial rejected");
     const detail = await t.query(api.clients.get, { sessionToken: owner, clientId });
     expect(detail.contracts[0]!.status).toBe("ended");
-    expect(await err(t.mutation(api.clients.setTrialOutcome, { sessionToken: owner, contractId, outcome: "approved" }))).toMatch(/already/);
+    expect(await err(t.mutation(api.clients.setTrialOutcome, { sessionToken: pm.token, contractId, outcome: "approved" }))).toMatch(/already/);
   });
 
   test("trial approved → client becomes active", async () => {

@@ -34,11 +34,12 @@ describe("timing rules", () => {
   test("publish is versioned, audited, never backdated, and admin-only", async () => {
     const { t, owner } = await setup();
     const bidder = await addUser(t, owner, "Bidder", ["bidder"]);
+    const admin = await addUser(t, owner, "Admin", ["admin"]);
     expect(await t.query(api.settings.timing, { sessionToken: owner })).toEqual(DEFAULT_TIMING);
 
     const args = { reviewDays: 14, holdDays: 7, hourlyDays: 18, staleDays: 10, note: "Upwork notice" };
     await expect(t.mutation(api.settings.publishTiming, { sessionToken: bidder.token, ...args, effectiveFrom: today() })).rejects.toThrow(/permission/);
-    await expect(t.mutation(api.settings.publishTiming, { sessionToken: owner, ...args, effectiveFrom: today() - DAY_MS })).rejects.toThrow(/backdated/);
+    await expect(t.mutation(api.settings.publishTiming, { sessionToken: admin.token, ...args, effectiveFrom: today() - DAY_MS })).rejects.toThrow(/backdated/);
     await expect(t.mutation(api.settings.publishTiming, { sessionToken: owner, ...args, holdDays: 99, effectiveFrom: today() })).rejects.toThrow(/Security hold/);
     await expect(t.mutation(api.settings.publishTiming, { sessionToken: owner, ...args, note: " ", effectiveFrom: today() })).rejects.toThrow(/why/);
 
@@ -53,7 +54,7 @@ describe("timing rules", () => {
     expect(s.versions.map((v) => v.state)).toEqual(["scheduled", "in_force"]);
     await t.mutation(api.settings.cancelTiming, { sessionToken: owner, versionId: future });
     const inForce = s.versions.find((v) => v.state === "in_force")!;
-    await expect(t.mutation(api.settings.cancelTiming, { sessionToken: owner, versionId: inForce._id })).rejects.toThrow(/already in force/);
+    await expect(t.mutation(api.settings.cancelTiming, { sessionToken: admin.token, versionId: inForce._id })).rejects.toThrow(/already in force/);
 
     const audit = await t.query(api.auditLog.recent, { sessionToken: owner, action: "settings.timing" });
     expect(audit.rows.map((e) => e.action)).toEqual(["settings.timing_cancelled", "settings.timing_published", "settings.timing_published"]);

@@ -10,7 +10,7 @@ import { Badge, Button, Card, ErrorText, Field, formatDateTime, Loading, PageHea
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dayToMs, formatDay, todayIso } from "@/lib/format";
-import { errorMessage, useApiMutation, useApiQuery, useSession } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQuery, useIsOwner, useSession } from "@/lib/session";
 
 export default function SettingsPage() {
   return (
@@ -217,6 +217,7 @@ function IntegrationsCard({ data }: { data: Data }) {
 function TimingCard({ data }: { data: Data }) {
   const publish = useApiMutation(api.settings.publishTiming);
   const cancel = useApiMutation(api.settings.cancelTiming);
+  const isOwner = useIsOwner();
   const t = data.timing;
   const [form, setForm] = useState<Record<TimingKey, string>>({
     reviewDays: String(t.reviewDays),
@@ -285,7 +286,8 @@ function TimingCard({ data }: { data: Data }) {
             </Field>
           ))}
           <Field label="Effective from" required>
-            <input type="date" className="input" min={todayIso()} value={effective} onChange={(e) => setEffective(e.target.value)} />
+            {/* The Owner may backdate a version (re-bases past forecasts; logged as an override). */}
+            <input type="date" className="input" min={isOwner ? undefined : todayIso()} value={effective} onChange={(e) => setEffective(e.target.value)} />
           </Field>
           <div className="sm:col-span-3">
             <Field label="Reason" required hint="E.g. a link to Upwork's announcement.">
@@ -339,9 +341,16 @@ function TimingCard({ data }: { data: Data }) {
                     </Badge>
                   </td>
                   <td className="text-right">
-                    {x.state === "scheduled" && (
-                      <Button size="sm" variant="ghost" onClick={() => onCancel(x._id)}>
-                        <Undo2 size={12} /> Withdraw
+                    {(x.state === "scheduled" || isOwner) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          if (x.state !== "scheduled" && !window.confirm("Delete this timing version? Forecasts that used it will use the version before it.")) return;
+                          void onCancel(x._id);
+                        }}
+                        title={x.state === "scheduled" ? undefined : "Owner: delete this version (logged as an override)"}>
+                        <Undo2 size={12} /> {x.state === "scheduled" ? "Withdraw" : "Delete"}
                       </Button>
                     )}
                   </td>

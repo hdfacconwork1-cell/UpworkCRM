@@ -749,6 +749,7 @@ export default defineSchema({
     after: v.optional(v.any()),
     reason: v.optional(v.string()),
     clientId: v.optional(v.id("clients")), // for a client's activity feed
+    override: v.optional(v.boolean()), // Owner bypassed a lock or used an Owner-only action
   })
     .index("by_at", ["at"])
     .index("by_actor", ["actorId", "at"])

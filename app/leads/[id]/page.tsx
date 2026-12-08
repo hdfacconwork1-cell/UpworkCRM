@@ -25,7 +25,8 @@ import {
   PROPOSAL_STATUS,
   STAGE_ORDER,
 } from "@/lib/labels";
-import { errorMessage, useApiMutation, useApiQuery, useSession } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQueryOrGone, useIsOwner, useSession } from "@/lib/session";
+import { DeletedRecord, OwnerDelete } from "@/components/OwnerActions";
 
 export default function LeadDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -41,14 +42,18 @@ const DAY = 24 * 60 * 60 * 1000;
 function LeadDetail({ leadId }: { leadId: Id<"leads"> }) {
   const { can } = useSession();
   const write = can("leads.write");
-  const lead = useApiQuery(api.leads.get, { leadId });
+  const lead = useApiQueryOrGone(api.leads.get, { leadId });
   const reopen = useApiMutation(api.leads.setOpportunityStatus);
+  const isOwner = useIsOwner();
+  const removeLead = useApiMutation(api.admin.deleteLead);
+  const removeActivity = useApiMutation(api.admin.deleteLeadActivity);
 
   const [modal, setModal] = useState<"edit" | "log" | "opportunity" | "lost" | "convert" | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
   if (lead === undefined) return <Loading />;
+  if (lead === null) return <DeletedRecord what="lead" backHref="/leads" backLabel="Back to all leads" />;
 
   const converted = lead.outcome === "converted";
   const stageIndex = STAGE_ORDER.indexOf(lead.stage);
@@ -77,13 +82,20 @@ function LeadDetail({ leadId }: { leadId: Id<"leads"> }) {
               write && (
                 <Button
                   onClick={() => setModal("convert")}
-                  disabled={lead.outcome !== "won"}
-                  title={lead.outcome !== "won" ? "Set the outcome to Won once the client hires you" : undefined}
+                  disabled={lead.outcome !== "won" && !isOwner}
+                  title={lead.outcome !== "won" ? (isOwner ? "Owner: converting before Won is logged as an override" : "Set the outcome to Won once the client hires you") : undefined}
                 >
                   Convert to client
                 </Button>
               )
             )}
+            <OwnerDelete
+              what={`lead ${lead.code}`}
+              impact={{ kind: "lead", id: leadId }}
+              onDelete={(why) => removeLead({ leadId, reason: why })}
+              variant="secondary"
+              size="md"
+            />
             {write && (
               <Button variant="primary" onClick={() => setModal("edit")}>
                 <Pencil size={14} /> Edit lead
@@ -321,6 +333,15 @@ function LeadDetail({ leadId }: { leadId: Id<"leads"> }) {
                   {a.details && <p className="mt-0.5 text-sm text-slate-500">{a.details}</p>}
                 </div>
                 <div className="shrink-0 text-xs text-slate-500">{a.byName}</div>
+                {isOwner && (
+                  <OwnerDelete
+                    what="this activity"
+                    label=""
+                    askReason={false}
+                    description={<>This removes “{a.summary}” from the lead&apos;s timeline.</>}
+                    onDelete={() => removeActivity({ activityId: a._id })}
+                  />
+                )}
               </li>
             ))}
           </ul>

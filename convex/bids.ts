@@ -198,28 +198,36 @@ export const setStatus = authedMutation({
   },
 });
 
-// Owner / BUH / Admin only: correct the original submission, with a reason.
+// Owner / BUH / Admin only: correct the original submission. BUH and Admin
+// give a reason; the Owner may also re-credit the seller, and the reason is optional.
 export const correctOriginals = authedMutation({
-  args: { bidId: v.id("bids"), ...originalFields, reason: v.string() },
-  handler: async (ctx, { bidId, reason, ...patch }) => {
+  args: { bidId: v.id("bids"), ...originalFields, bidderId: v.optional(v.id("users")), reason: v.optional(v.string()) },
+  handler: async (ctx, { bidId, reason, bidderId, ...patch }) => {
     ctx.viewer.require("bids.write");
     if (!canCorrectOriginals(ctx.viewer)) {
       fail("Only an Owner, BUH or Admin can correct original bid details.");
     }
-    if (!reason.trim()) fail("Give a reason for the correction.");
+    const why = reason?.trim() || undefined;
+    if (!why && !ctx.viewer.isOwner) fail("Give a reason for the correction.");
     const bid = await loadScoped(ctx, ctx.viewer, "bids", bidId);
     await requireProfileAccess(ctx, ctx.viewer, patch.profileId);
     validateUrl(patch.jobUrl, true);
     validateMoney("Estimated budget", patch.estimatedBudgetCents);
     validateConnects({ ...bid, ...patch });
-    await applyPatch(
-      ctx,
-      ctx.viewer.user,
-      bid,
-      { ...patch, jobUrl: patch.jobUrl.trim(), jobTitle: patch.jobTitle?.trim() || undefined },
-      "bid.originals_corrected",
-      reason.trim(),
-    );
+    const full: Partial<Doc<"bids">> = { ...patch, jobUrl: patch.jobUrl.trim(), jobTitle: patch.jobTitle?.trim() || undefined };
+    if (bidderId && bidderId !== bid.bidderId) {
+      if (!ctx.viewer.isOwner) fail("Only the Owner can change who is credited for a bid.");
+      if (!(await ctx.db.get(bidderId))) fail("Choose a seller.");
+      full.bidderId = bidderId;
+      // The lead (and its client) carry the same seller credit.
+      if (bid.leadId) {
+        const lead = await ctx.db.get(bid.leadId);
+        if (lead && lead.ownerId === bid.bidderId) await ctx.db.patch(lead._id, { ownerId: bidderId });
+        const client = lead?.clientId ? await ctx.db.get(lead.clientId) : null;
+        if (client && client.sellerId === bid.bidderId) await ctx.db.patch(client._id, { sellerId: bidderId });
+      }
+    }
+    await applyPatch(ctx, ctx.viewer.user, bid, full, "bid.originals_corrected", why, ctx.viewer.isOwner);
     return null;
   },
 });
@@ -231,6 +239,7 @@ async function applyPatch(
   patch: Partial<Doc<"bids">>,
   action: string,
   reason?: string,
+  override?: boolean,
 ) {
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
@@ -252,6 +261,7 @@ async function applyPatch(
     before,
     after,
     reason,
+    override,
   });
 }
 
@@ -261,7 +271,8 @@ export const convertToLead = authedMutation({
   handler: async (ctx, { bidId }) => {
     ctx.viewer.require("leads.write");
     const bid = await loadScoped(ctx, ctx.viewer, "bids", bidId);
-    if (!REPLIED.has(bid.proposalStatus)) {
+    const early = !REPLIED.has(bid.proposalStatus);
+    if (early && !ctx.viewer.isOwner) {
       fail("Convert to a lead once the client has replied.");
     }
     const existing = await ctx.db
@@ -309,7 +320,8 @@ export const convertToLead = authedMutation({
       entityType: "lead",
       entityId: leadId,
       entityCode: code,
-      summary: `${bid.code} → ${code}`,
+      summary: `${bid.code} → ${code}${early ? " (before a client reply)" : ""}`,
+      override: early,
     });
     return leadId;
   },

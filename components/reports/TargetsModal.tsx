@@ -4,7 +4,8 @@ import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { dayToMs, formatDay, money, parseCount, parseMoney, todayIso } from "@/lib/format";
-import { errorMessage, useApiMutation, useApiQuery } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQuery, useIsOwner } from "@/lib/session";
+import { OwnerDelete } from "../OwnerActions";
 import { Select, useProfiles, useTeam } from "../sales/shared";
 import { Button, ErrorText, Field, Modal } from "../ui";
 
@@ -19,6 +20,8 @@ type Metric = (typeof TARGET_METRICS)[number]["value"];
 
 export function TargetsModal({ onClose }: { onClose: () => void }) {
   const list = useApiQuery(api.reports.targets, {}) ?? [];
+  const isOwner = useIsOwner();
+  const removeTarget = useApiMutation(api.admin.deleteTarget);
   const set = useApiMutation(api.reports.setTarget);
   const team = useTeam();
   const profiles = useProfiles();
@@ -131,6 +134,7 @@ export function TargetsModal({ onClose }: { onClose: () => void }) {
               <th className="text-right">Target</th>
               <th>Effective</th>
               <th>Set by</th>
+              {isOwner && <th />}
             </tr>
           </thead>
           <tbody>
@@ -145,11 +149,22 @@ export function TargetsModal({ onClose }: { onClose: () => void }) {
                   {formatDay(t.effectiveFrom)} → {t.effectiveTo ? formatDay(t.effectiveTo) : "now"}
                 </td>
                 <td>{t.setByName}</td>
+                {isOwner && (
+                  <td className="text-right">
+                    <OwnerDelete
+                      what="this target"
+                      label=""
+                      askReason={false}
+                      description={<>This removes the target. If it replaced an earlier one, the earlier target runs on again. Progress bars update straight away.</>}
+                      onDelete={() => removeTarget({ targetId: t._id })}
+                    />
+                  </td>
+                )}
               </tr>
             ))}
             {list.length === 0 && (
               <tr>
-                <td colSpan={5} className="text-center text-slate-500">
+                <td colSpan={isOwner ? 6 : 5} className="text-center text-slate-500">
                   No targets yet. Without one, the daily bid target defaults to 10.
                 </td>
               </tr>

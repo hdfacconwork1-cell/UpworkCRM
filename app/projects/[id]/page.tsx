@@ -16,7 +16,9 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { formatDay, money } from "@/lib/format";
 import { CONTRACT_BILLING, DELIVERABLE_STAGE, PRIORITY, PROJECT_STAGE, READINESS, RELIABILITY } from "@/lib/labels";
-import { errorMessage, useApiMutation, useApiQuery, useSession } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQueryOrGone, useSession } from "@/lib/session";
+import { DeletedRecord, OwnerDelete } from "@/components/OwnerActions";
+import { useRouter } from "next/navigation";
 
 type DStage = (typeof DELIVERABLE_STAGE.list)[number]["value"];
 
@@ -30,12 +32,15 @@ export default function ProjectDetailsPage({ params }: { params: Promise<{ id: s
 }
 
 function ProjectDetails({ projectId }: { projectId: Id<"projects"> }) {
-  const detail = useApiQuery(api.projects.get, { projectId });
+  const detail = useApiQueryOrGone(api.projects.get, { projectId });
+  const removeProject = useApiMutation(api.admin.deleteProject);
+  const router = useRouter();
   const { can } = useSession();
   const [editing, setEditing] = useState(false);
   const [feedback, setFeedback] = useState(false);
   const [deliverable, setDeliverable] = useState<DeliverableRow | "new" | null>(null);
 
+  if (detail === null) return <DeletedRecord what="project" backHref="/projects" backLabel="Back to production operations" />;
   if (!detail) return <Loading />;
   const p = detail.project;
 
@@ -54,6 +59,14 @@ function ProjectDetails({ projectId }: { projectId: Id<"projects"> }) {
               <Button onClick={() => setFeedback(true)}>
                 <MessageSquare size={14} /> Client feedback
               </Button>
+              <OwnerDelete
+                what={`project ${p.code}`}
+                impact={{ kind: "project", id: projectId }}
+                onDelete={(why) => removeProject({ projectId, reason: why })}
+                onDone={() => router.push("/projects")}
+                variant="secondary"
+                size="md"
+              />
               <Button onClick={() => setEditing(true)}>
                 <Pencil size={14} /> Edit project
               </Button>
@@ -242,6 +255,7 @@ function ExtLink({ href }: { href?: string }) {
 
 function Deliverables({ detail, onEdit }: { detail: ProjectDetail; onEdit: (d: DeliverableRow) => void }) {
   const progress = useApiMutation(api.projects.setDeliverableProgress);
+  const removeDeliverable = useApiMutation(api.admin.deleteDeliverable);
   const [error, setError] = useState("");
   const run = async (args: Parameters<typeof progress>[0]) => {
     setError("");
@@ -306,12 +320,13 @@ function Deliverables({ detail, onEdit }: { detail: ProjectDetail; onEdit: (d: D
                 )}
               </td>
               <td>{formatDay(d.dueAt)}</td>
-              <td className="text-right">
+              <td className="whitespace-nowrap text-right">
                 {detail.canManage && (
                   <Button size="sm" variant="ghost" onClick={() => onEdit(d)}>
                     Edit
                   </Button>
                 )}
+                <OwnerDelete what={`deliverable “${d.title}”`} askReason={false} onDelete={() => removeDeliverable({ deliverableId: d._id })} />
               </td>
             </tr>
           ))}

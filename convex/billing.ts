@@ -17,8 +17,11 @@ function requirePlanner(viewer: Viewer) {
   if (!canPlanBilling(viewer)) fail("Only the Owner, BUH or a PM can plan billing.");
 }
 
-function requireOpen(contract: Doc<"contracts">) {
-  if (contract.status === "ended") fail("This contract has ended; its billing plan is closed.");
+/** Ended contracts' plans are closed; the Owner may still change them (returns true = override). */
+function requireOpen(contract: Doc<"contracts">, viewer: Viewer) {
+  if (contract.status !== "ended") return false;
+  if (!viewer.isOwner) fail("This contract has ended; its billing plan is closed.");
+  return true;
 }
 
 // ── Milestones (fixed price) ────────────────────────────────────────────────
@@ -45,7 +48,7 @@ export const addMilestone = authedMutation({
   handler: async (ctx, { contractId, ...input }) => {
     requirePlanner(ctx.viewer);
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
-    requireOpen(contract);
+    const override = requireOpen(contract, ctx.viewer);
     if (contract.billing !== "fixed") fail("Hourly contracts use weekly hours, not milestones.");
     const title = input.title.trim();
     if (!title) fail("Enter the milestone title.");
@@ -86,6 +89,7 @@ export const addMilestone = authedMutation({
       clientId: client._id,
       summary: `${contract.code}: milestone ${code} "${title}" planned${over ? " (plan now exceeds the agreed value)" : ""}`,
       after: input,
+      override,
     });
     return { milestoneId, code, overPlanned: over };
   },
@@ -98,8 +102,11 @@ export const updateMilestone = authedMutation({
     const m = await ctx.db.get(milestoneId);
     if (!m) fail("Milestone not found.");
     const { contract, client } = await loadContract(ctx, ctx.viewer, m.contractId);
-    requireOpen(contract);
-    if (m.cancelledAt) fail("This milestone was cancelled.");
+    let override = requireOpen(contract, ctx.viewer);
+    if (m.cancelledAt) {
+      if (!ctx.viewer.isOwner) fail("This milestone was cancelled.");
+      override = true;
+    }
     const title = input.title.trim();
     if (!title) fail("Enter the milestone title.");
     validateMoney("Milestone amount", input.amountCents);
@@ -111,7 +118,10 @@ export const updateMilestone = authedMutation({
     // The agreed amount can't drop below money Upwork already holds or paid for it.
     const money = milestoneMoney(await ctx.db.query("financialEvents").withIndex("by_milestone", (q) => q.eq("milestoneId", milestoneId)).collect());
     const floor = Math.max(money.fundedCents, money.releasedCents);
-    if (input.amountCents < floor) fail(`This milestone already has $${(floor / 100).toFixed(2)} funded or released; the amount can't go below that.`);
+    if (input.amountCents < floor) {
+      if (!ctx.viewer.isOwner) fail(`This milestone already has $${(floor / 100).toFixed(2)} funded or released; the amount can't go below that.`);
+      override = true;
+    }
     const patch = {
       title,
       amountCents: input.amountCents,
@@ -136,6 +146,7 @@ export const updateMilestone = authedMutation({
       summary: changed.length ? `${m.code}: updated ${changed.join(", ")}` : `${m.code}: forecast confirmed`,
       before: Object.fromEntries(changed.map((k) => [k, m[k]])),
       after: Object.fromEntries(changed.map((k) => [k, patch[k]])),
+      override,
     });
     return null;
   },
@@ -178,7 +189,7 @@ export const logHourlyWeek = authedMutation({
   handler: async (ctx, args) => {
     requirePlanner(ctx.viewer);
     const { contract, client } = await loadContract(ctx, ctx.viewer, args.contractId);
-    requireOpen(contract);
+    let override = requireOpen(contract, ctx.viewer);
     if (contract.billing !== "hourly") fail("Fixed-price contracts use milestones, not weekly hours.");
     if (!Number.isInteger(args.minutes) || args.minutes < 0 || args.minutes > 7 * 24 * 60) {
       fail("Enter the hours worked that week (0–168).");
@@ -186,13 +197,16 @@ export const logHourlyWeek = authedMutation({
     const weekStart = mondayOf(args.weekOf);
     if (weekStart > utcDay(Date.now())) fail("You can't log hours for a future week.");
     if (weekStart < mondayOf(contract.startAt)) fail("That week is before the contract started.");
-    if (contract.pausedAt && weekStart >= mondayOf(contract.pausedAt)) fail("The contract is paused. Resume it before logging new hours.");
+    if (contract.pausedAt && weekStart >= mondayOf(contract.pausedAt)) {
+      if (!ctx.viewer.isOwner) fail("The contract is paused. Resume it before logging new hours.");
+      override = true;
+    }
     const daily = await ctx.db
       .query("timeEntries")
       .withIndex("by_contract_week", (q) => q.eq("contractId", contract._id).eq("weekStart", weekStart))
       .first();
     if (daily) fail("This week has daily timesheet entries. Edit those instead of the week total.");
-    await assertWeekEditable(ctx, contract._id, weekStart);
+    if (await assertWeekEditable(ctx, contract._id, weekStart, ctx.viewer.isOwner)) override = true;
     const terms = termsAt(contract, await ratesOf(ctx, contract._id), weekStart);
     const rateCents = terms.rateCents;
     const { billableMinutes, amountCents } = weekAmount(args.minutes, rateCents, terms.limitMinutes);
@@ -224,6 +238,7 @@ export const logHourlyWeek = authedMutation({
       summary: `${contract.code}: week of ${weekLabel} — ${(args.minutes / 60).toFixed(2)} h`,
       before: existing ? { minutes: existing.minutes } : undefined,
       after: { minutes: args.minutes, amountCents },
+      override,
     });
     return { weekStart, amountCents };
   },

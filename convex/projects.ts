@@ -137,13 +137,14 @@ export const contractOptions = authedQuery({
     ctx.viewer.require("projects.read");
     if (!canManageProjects(ctx.viewer)) return [];
     const scope = await profileScope(ctx, ctx.viewer.user);
-    const contracts = (await ctx.db.query("contracts").collect()).filter((k) => k.status !== "ended");
+    // The Owner may still add work under a closed contract.
+    const contracts = (await ctx.db.query("contracts").collect()).filter((k) => k.status !== "ended" || ctx.viewer.isOwner);
     const out = [];
     for (const k of contracts) {
       const c = await ctx.db.get(k.clientId);
       if (!c) continue;
       if (scope !== "all" && !scope.has(c.profileId) && c.pmId !== ctx.viewer.user._id) continue;
-      out.push({ contractId: k._id, label: `${c.name} — ${k.code} ${k.title}`, pmId: c.pmId, deadlineAt: k.deadlineAt });
+      out.push({ contractId: k._id, label: `${c.name} — ${k.code} ${k.title}${k.status === "ended" ? " (ended)" : ""}`, pmId: c.pmId, deadlineAt: k.deadlineAt });
     }
     return out.sort((a, b) => a.label.localeCompare(b.label));
   },
@@ -284,7 +285,8 @@ export const create = authedMutation({
   handler: async (ctx, { contractId, ...input }) => {
     requireManager(ctx.viewer);
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
-    if (contract.status === "ended") fail("This contract has ended. Add a new contract first.");
+    const ended = contract.status === "ended";
+    if (ended && !ctx.viewer.isOwner) fail("This contract has ended. Add a new contract first.");
     const fields = await cleanProject(ctx, input);
     const code = await nextCode(ctx, "PRJ", { yearly: true });
     const now = Date.now();
@@ -307,7 +309,8 @@ export const create = authedMutation({
       entityId: projectId,
       entityCode: code,
       clientId: client._id,
-      summary: `${code} "${fields.title}" created under ${contract.code}`,
+      summary: `${code} "${fields.title}" created under ${contract.code}${ended ? " (contract already ended)" : ""}`,
+      override: ended,
     });
     return { projectId, code };
   },

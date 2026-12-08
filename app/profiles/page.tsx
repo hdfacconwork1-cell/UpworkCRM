@@ -17,12 +17,14 @@ import {
   Stat,
 } from "@/components/ui";
 import { api } from "@/convex/_generated/api";
+import { OwnerDelete } from "@/components/OwnerActions";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { Role } from "@/convex/lib/permissions";
 import {
   errorMessage,
   useApiMutation,
   useApiQuery,
+  useIsOwner,
   useSession,
 } from "@/lib/session";
 
@@ -34,6 +36,9 @@ export default function ProfilesPage() {
   const manage = can("profiles.manage");
   const profiles = useApiQuery(api.profiles.list, {});
   const history = useApiQuery(api.profiles.history, {});
+  const isOwner = useIsOwner();
+  const removeAssignment = useApiMutation(api.admin.deleteAssignment);
+  const removeProfile = useApiMutation(api.admin.deleteProfile);
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<NonNullable<typeof profiles>[number] | null>(null);
@@ -127,6 +132,12 @@ export default function ProfilesPage() {
                         <Button size="sm" onClick={() => setEditing(p)}>
                           <Pencil size={13} /> Edit
                         </Button>
+                        <OwnerDelete
+                          what={`profile ${p.name}`}
+                          askReason={false}
+                          description={<>A profile can be deleted only while no bids, leads, clients or ledger events use it. Otherwise set it inactive.</>}
+                          onDelete={() => removeProfile({ profileId: p._id })}
+                        />
                       </div>
                     </td>
                   )}
@@ -153,6 +164,7 @@ export default function ProfilesPage() {
                   <th>From</th>
                   <th>To</th>
                   <th>Assigned by</th>
+                  {isOwner && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -175,6 +187,17 @@ export default function ProfilesPage() {
                         {a.assignedByName}
                         {a.reason && <span className="block text-xs">{a.reason}</span>}
                       </td>
+                      {isOwner && (
+                        <td className="text-right">
+                          <OwnerDelete
+                            what="this assignment"
+                            label=""
+                            askReason={false}
+                            description={<>This removes {a.user?.name ?? "the person"}&apos;s {KIND_LABEL[a.kind]} assignment from the history. Who can see the profile changes straight away.</>}
+                            onDelete={() => removeAssignment({ assignmentId: a._id })}
+                          />
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

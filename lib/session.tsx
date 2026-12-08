@@ -3,6 +3,7 @@
 import { ConvexError } from "convex/values";
 import {
   useMutation,
+  useQueries,
   useQuery,
 } from "convex/react";
 import {
@@ -108,6 +109,33 @@ export function useApiQuery<F extends FunctionReference<"query">>(
   );
 }
 
+/**
+ * Like useApiQuery for a single record's page: returns null instead of
+ * throwing when the record no longer exists (e.g. the Owner just deleted it),
+ * so the page can step away cleanly. Other errors still throw.
+ */
+export function useApiQueryOrGone<F extends FunctionReference<"query">>(
+  fn: F,
+  args: SessionArgs<F> | "skip",
+): FunctionReturnType<F> | undefined | null {
+  const { token } = useSession();
+  const key = args === "skip" || !token ? null : JSON.stringify(args);
+  const queries = useMemo(
+    (): Parameters<typeof useQueries>[0] => (key === null ? {} : { q: { query: fn, args: { ...JSON.parse(key), sessionToken: token } } }),
+    [fn, key, token],
+  );
+  const result = (useQueries(queries) as Record<string, unknown>).q;
+  if (result instanceof Error) {
+    if (isGoneError(result)) return null;
+    throw result;
+  }
+  return result as FunctionReturnType<F> | undefined;
+}
+
+export function isGoneError(error: unknown) {
+  return error instanceof ConvexError && typeof error.data === "string" && /not found/i.test(error.data);
+}
+
 /** A refusal by role, as opposed to a validation message. */
 export function isPermissionError(error: unknown) {
   if (!(error instanceof ConvexError) || typeof error.data !== "string") return false;
@@ -146,4 +174,10 @@ export function errorMessage(error: unknown): string {
     return typeof error.data === "string" ? error.data : "Something went wrong.";
   }
   return "Something went wrong. Please try again.";
+}
+
+/** The Business Owner has full control: locks step aside and Owner-only actions appear. */
+export function useIsOwner(): boolean {
+  const { me } = useSession();
+  return Boolean(me?.roles.includes("owner"));
 }

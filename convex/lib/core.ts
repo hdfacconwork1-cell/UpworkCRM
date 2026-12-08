@@ -41,6 +41,10 @@ export type Viewer = {
   can: (cap: Capability) => boolean;
   require: (cap: Capability) => void;
   hasRole: (role: Role) => boolean;
+  /** Business Owner: full administrative control. Locks that guard normal
+   * workflows (closed contracts, billed weeks, submitted originals…) step
+   * aside for the Owner; every such change is audited as an override. */
+  isOwner: boolean;
 };
 
 export function makeViewer(user: Doc<"users">): Viewer {
@@ -53,6 +57,7 @@ export function makeViewer(user: Doc<"users">): Viewer {
       if (!caps.has(cap)) fail("You don't have permission to do that.");
     },
     hasRole: (role) => user.roles.includes(role),
+    isOwner: user.roles.includes("owner"),
   };
 }
 
@@ -107,6 +112,8 @@ export async function audit(
     after?: unknown;
     reason?: string;
     clientId?: Id<"clients">;
+    /** True when the Owner bypassed a workflow lock or used an Owner-only action. */
+    override?: boolean;
   },
 ) {
   await ctx.db.insert("auditEvents", {
@@ -114,6 +121,7 @@ export async function audit(
     actorId: actor?._id,
     actorName: actor?.name ?? "System",
     ...event,
+    override: event.override || undefined,
   });
 }
 

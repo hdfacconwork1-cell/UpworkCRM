@@ -52,7 +52,8 @@ export const convertLead = authedMutation({
       .withIndex("by_lead", (q) => q.eq("leadId", lead._id))
       .first();
     if (existing) fail(`This lead already has client ${existing.code}.`);
-    if (lead.outcome !== "won") {
+    const notWon = lead.outcome !== "won";
+    if (notWon && !ctx.viewer.isOwner) {
       fail("Set the lead outcome to Won once the client has hired you, then convert.");
     }
     const name = args.name.trim();
@@ -135,8 +136,9 @@ export const convertLead = authedMutation({
       entityType: "client",
       entityId: clientId,
       entityCode: clientCode,
-      summary: `${lead.code} → ${clientCode} with contract ${contractCode}`,
+      summary: `${lead.code} → ${clientCode} with contract ${contractCode}${notWon ? ` (lead was ${lead.outcome}, not Won)` : ""}`,
       clientId,
+      override: notWon,
       after: {
         engagement: args.engagement,
         billing: args.billing,
@@ -404,10 +406,20 @@ export const updateProfile = authedMutation({
     pmId: v.optional(v.id("users")),
     contact: contactValidator,
     notes: v.optional(v.string()),
+    // Owner only: seller credit and first engagement date, fixed at conversion.
+    sellerId: v.optional(v.id("users")),
+    firstEngagementAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     ctx.viewer.require("clients.write");
     const client = await loadClient(ctx, ctx.viewer, args.clientId);
+    const origin: { sellerId?: Id<"users">; firstEngagementAt?: number } = {};
+    if (args.sellerId && args.sellerId !== client.sellerId) origin.sellerId = args.sellerId;
+    if (args.firstEngagementAt !== undefined && args.firstEngagementAt !== client.firstEngagementAt) origin.firstEngagementAt = args.firstEngagementAt;
+    if (Object.keys(origin).length) {
+      if (!ctx.viewer.isOwner) fail("Only the Owner can change the seller credit or first engagement date.");
+      if (origin.sellerId && !(await ctx.db.get(origin.sellerId))) fail("Choose a seller.");
+    }
     const name = args.name.trim();
     if (!name) fail("Enter the client name.");
     for (const key of ["linkedin", "website", "youtube"] as const) validateUrl(args.contact[key]);
@@ -415,7 +427,7 @@ export const updateProfile = authedMutation({
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(`"${email}" isn't a valid email.`);
     if (args.pmId) {
       const pm = await ctx.db.get(args.pmId);
-      if (!pm || pm.status !== "active" || !pm.roles.includes("pm")) fail("Choose an active PM.");
+      if (args.pmId !== client.pmId && (!pm || pm.status !== "active" || !pm.roles.includes("pm"))) fail("Choose an active PM.");
     }
     const contact = Object.fromEntries(
       Object.entries(args.contact)
@@ -429,6 +441,7 @@ export const updateProfile = authedMutation({
       pmId: args.pmId,
       contact,
       notes: args.notes?.trim() || undefined,
+      ...origin,
     };
     await ctx.db.patch(client._id, patch);
     const changed = (Object.keys(patch) as (keyof typeof patch)[]).filter(
@@ -444,6 +457,7 @@ export const updateProfile = authedMutation({
         summary: `${client.code}: updated ${changed.join(", ")}`,
         before: Object.fromEntries(changed.map((k) => [k, client[k]])),
         after: Object.fromEntries(changed.map((k) => [k, patch[k]])),
+        override: Object.keys(origin).length > 0,
       });
     }
     return null;
@@ -567,27 +581,39 @@ export const updateContract = authedMutation({
   handler: async (ctx, { contractId, reason, ...input }) => {
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
-    if (contract.status === "ended") fail("This contract has ended. Add a new contract instead.");
+    const owner = ctx.viewer.isOwner;
+    // Each lock below holds for everyone but the Owner, whose edit is flagged as an override.
+    let override = false;
+    const lock = (locked: boolean, message: string) => {
+      if (!locked) return;
+      if (!owner) fail(message);
+      override = true;
+    };
+    lock(contract.status === "ended", "This contract has ended. Add a new contract instead.");
     const fields = cleanContract(input);
-    await assertOwner(ctx, fields.ownerId);
+    if (fields.ownerId !== contract.ownerId) await assertOwner(ctx, fields.ownerId);
     const plan = await contractPlan(ctx, contract);
-    if (fields.billing !== contract.billing && (plan.milestones.length || plan.weeks.length)) {
-      fail("Billing type can't change once milestones or hourly weeks exist.");
-    }
+    lock(fields.billing !== contract.billing && Boolean(plan.milestones.length || plan.weeks.length), "Billing type can't change once milestones or hourly weeks exist.");
     // Once hours exist, rate and limit change only with an effective date, so
-    // weeks already worked keep their terms.
-    if (
-      plan.weeks.length &&
-      (fields.hourlyRateCents !== contract.hourlyRateCents || fields.weeklyLimitMinutes !== contract.weeklyLimitMinutes)
-    ) {
-      fail("Hours are already logged. Use “Change rate” with an effective date instead.");
-    }
+    // weeks already worked keep their terms. The Owner's base-rate edit re-prices unbilled weeks.
+    const termsChanged = fields.hourlyRateCents !== contract.hourlyRateCents || fields.weeklyLimitMinutes !== contract.weeklyLimitMinutes;
+    lock(plan.weeks.length > 0 && termsChanged, "Hours are already logged. Use “Change rate” with an effective date instead.");
     const major = (["agreedValueCents", "hourlyRateCents", "startAt", "deadlineAt", "engagement", "billing"] as const).some(
       (k) => JSON.stringify(contract[k] ?? null) !== JSON.stringify(fields[k] ?? null),
     );
-    if (major && !reason?.trim()) fail("Give a reason for changing the value, rate, type or dates.");
+    if (major && !reason?.trim() && !owner) fail("Give a reason for changing the value, rate, type or dates.");
     const patch = { ...fields };
     await ctx.db.patch(contractId, patch);
+    if (owner && termsChanged && plan.weeks.length) {
+      const updated = { ...contract, ...patch };
+      const rates = await ratesOf(ctx, contractId);
+      for (const w of plan.weeks) {
+        if (weekState(w, plan.ledger, Date.now(), plan.timing).billed) continue;
+        const terms = termsAt(updated, rates, w.weekStart);
+        const billableMinutes = terms.limitMinutes !== undefined ? Math.min(w.minutes, terms.limitMinutes) : w.minutes;
+        await ctx.db.patch(w._id, { rateCents: terms.rateCents, limitMinutes: terms.limitMinutes, billableMinutes, amountCents: Math.round((billableMinutes / 60) * terms.rateCents) });
+      }
+    }
     const changed = (Object.keys(patch) as (keyof typeof patch)[]).filter(
       (k) => JSON.stringify(contract[k] ?? null) !== JSON.stringify(patch[k] ?? null),
     );
@@ -602,6 +628,7 @@ export const updateContract = authedMutation({
         before: Object.fromEntries(changed.map((k) => [k, contract[k]])),
         after: Object.fromEntries(changed.map((k) => [k, patch[k]])),
         reason: reason?.trim() || undefined,
+        override,
       });
     }
     return null;
@@ -694,6 +721,7 @@ export async function endContractInternal(
     summary: `${contract.code} ${c.endKind} effective ${new Date(closedAt).toISOString().slice(0, 10)}; ${cancelled} unperformed milestone(s) cancelled${opportunity !== "unchanged" ? `; opportunity ${opportunity === "lost" ? "lost" : "at risk"}` : ""}${idle ? "; client set inactive" : ""}`,
     reason: c.reason,
     after: { closedAt, deliveredScope: clean(c.deliveredScope), cancelledScope: clean(c.cancelledScope), clientRating: c.clientRating },
+    override: contract.status === "ended", // Owner re-recorded an existing closure
   });
   return { cancelled };
 }
@@ -716,7 +744,8 @@ export const endContract = authedMutation({
   handler: async (ctx, { contractId, ...c }) => {
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
-    if (contract.status === "ended") fail("This contract has already ended.");
+    // The Owner may re-record the closure of an ended contract (date, kind, notes).
+    if (contract.status === "ended" && !ctx.viewer.isOwner) fail("This contract has already ended.");
     if (!c.reason.trim()) fail("Give a reason for ending the contract.");
     if (c.closedAt !== undefined) {
       if (c.closedAt > Date.now()) fail("The closure date can't be in the future.");
@@ -741,9 +770,11 @@ export const setTrialOutcome = authedMutation({
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, contractId);
     if (contract.engagement === "actual_contract") fail("Only trial contracts have a trial outcome.");
-    if (contract.trialOutcome && contract.trialOutcome !== "pending") {
+    const recorded = Boolean(contract.trialOutcome && contract.trialOutcome !== "pending");
+    if (recorded && !ctx.viewer.isOwner) {
       fail(`The trial outcome is already recorded as ${contract.trialOutcome}.`);
     }
+    if (contract.trialOutcome === outcome) return null;
     await ctx.db.patch(contractId, { trialOutcome: outcome });
     await audit(ctx, ctx.viewer.user, {
       action: `contract.trial_${outcome}`,
@@ -751,8 +782,9 @@ export const setTrialOutcome = authedMutation({
       entityId: contractId,
       entityCode: contract.code,
       clientId: client._id,
-      summary: `${contract.code}: trial ${outcome}`,
+      summary: `${contract.code}: trial ${outcome}${recorded ? ` (was ${contract.trialOutcome})` : ""}`,
       reason: note?.trim() || undefined,
+      override: recorded,
     });
     if (outcome === "rejected") {
       const lead = await ctx.db.get(client.leadId);

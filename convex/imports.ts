@@ -36,7 +36,7 @@ function proposeFor(upworkType: string | undefined, amountCents: number | undefi
   return null;
 }
 
-function readyToApprove(r: Pick<Doc<"importRows">, "kind" | "category" | "contractId" | "clientId">) {
+export function readyToApprove(r: Pick<Doc<"importRows">, "kind" | "category" | "contractId" | "clientId">) {
   if (!r.kind) return false;
   if (r.kind === "released" || r.kind === "hourly_invoiced") return Boolean(r.contractId);
   if (r.kind === "funded" || r.kind === "submitted") return false; // needs a milestone; set via update

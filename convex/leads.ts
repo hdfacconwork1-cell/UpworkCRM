@@ -281,13 +281,19 @@ async function patchLead(
   lead: Doc<"leads">,
   patch: Partial<Doc<"leads">>,
   action = "lead.updated",
+  isOwner = false,
 ) {
   if (patch.outcome === "converted" && lead.outcome !== "converted") {
     fail("Use Convert to Client to mark a lead converted.");
   }
-  if (lead.outcome === "converted" && patch.outcome && patch.outcome !== "converted") {
+  // The Owner may reopen a converted lead's outcome; everyone else can't.
+  const reopened = lead.outcome === "converted" && Boolean(patch.outcome) && patch.outcome !== "converted";
+  if (reopened && !isOwner) {
     fail("A converted lead's outcome can't be changed.");
   }
+  const ownerOnly = (["profileId", "ownerId", "leadDate", "source"] as const).some(
+    (k) => k in patch && patch[k] !== undefined && JSON.stringify(patch[k]) !== JSON.stringify(lead[k]),
+  );
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
@@ -331,6 +337,7 @@ async function patchLead(
     summary: `${lead.code}: ${Object.keys(after).join(", ")} changed`,
     before,
     after,
+    override: reopened || ownerOnly,
   });
 }
 
@@ -339,12 +346,29 @@ function label(s: string) {
 }
 
 export const update = authedMutation({
-  args: { leadId: v.id("leads"), ...editableFields },
-  handler: async (ctx, { leadId, ...fields }) => {
+  args: {
+    leadId: v.id("leads"),
+    ...editableFields,
+    // Owner only: attribution and origin fields fixed at creation.
+    profileId: v.optional(v.id("upworkProfiles")),
+    ownerId: v.optional(v.id("users")),
+    leadDate: v.optional(v.number()),
+  },
+  handler: async (ctx, { leadId, profileId, ownerId, leadDate, ...fields }) => {
     ctx.viewer.require("leads.write");
     const lead = await loadScoped(ctx, ctx.viewer, "leads", leadId);
     validateLead(fields);
+    const origin: Partial<Doc<"leads">> = {};
+    if (profileId && profileId !== lead.profileId) origin.profileId = profileId;
+    if (ownerId && ownerId !== lead.ownerId) origin.ownerId = ownerId;
+    if (leadDate !== undefined && leadDate !== lead.leadDate) origin.leadDate = leadDate;
+    if (Object.keys(origin).length) {
+      if (!ctx.viewer.isOwner) fail("Only the Owner can change a lead's profile, seller or date.");
+      if (origin.profileId && !(await ctx.db.get(origin.profileId))) fail("Profile not found.");
+      if (origin.ownerId && !(await ctx.db.get(origin.ownerId))) fail("Choose a seller.");
+    }
     await patchLead(ctx, ctx.viewer.user, lead, {
+      ...origin,
       clientName: fields.clientName.trim(),
       company: cleanText(fields.company),
       jobTitle: cleanText(fields.jobTitle),
@@ -360,7 +384,7 @@ export const update = authedMutation({
       jobStatus: fields.jobStatus,
       nextFollowUpAt: fields.nextFollowUpAt,
       notes: cleanText(fields.notes),
-    });
+    }, "lead.updated", ctx.viewer.isOwner);
     return null;
   },
 });
@@ -378,7 +402,7 @@ export const setInline = authedMutation({
     const patch: Partial<Doc<"leads">> = {};
     if (outcome) patch.outcome = outcome;
     if (nextFollowUpAt !== undefined) patch.nextFollowUpAt = nextFollowUpAt ?? undefined;
-    await patchLead(ctx, ctx.viewer.user, lead, patch);
+    await patchLead(ctx, ctx.viewer.user, lead, patch, "lead.updated", ctx.viewer.isOwner);
     return null;
   },
 });

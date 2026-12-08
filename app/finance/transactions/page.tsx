@@ -1,12 +1,14 @@
 "use client";
 
-import { Download, FileUp, Plus, Undo2 } from "lucide-react";
+import { Download, FileUp, Pencil, Plus, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import {
   BatchReviewModal,
+  EditEventModal,
   ImportModal,
   RecordEventModal,
+  RefundCaseOwnerActions,
   ResolveRefundModal,
   ReverseModal,
 } from "@/components/finance/FinanceModals";
@@ -17,7 +19,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { downloadCsv, formatDay, money, rangeFor, type RangeKey } from "@/lib/format";
 import { EXPENSE_CATEGORY, FINANCE_KIND, MONEY_STAGE, REFUND_STATUS } from "@/lib/labels";
-import { useApiQuery } from "@/lib/session";
+import { useApiQuery, useIsOwner } from "@/lib/session";
 
 type Tab = "transactions" | "expenses" | "imports" | "refunds";
 type Kind = (typeof FINANCE_KIND.list)[number]["value"];
@@ -54,6 +56,8 @@ function Transactions() {
   const [importing, setImporting] = useState(false);
   const [reviewBatch, setReviewBatch] = useState<Id<"importBatches"> | null>(null);
   const [reversing, setReversing] = useState<{ _id: Id<"financialEvents">; code: string; amountCents: number } | null>(null);
+  const [editing, setEditing] = useState<Id<"financialEvents"> | null>(null);
+  const isOwner = useIsOwner();
 
   const dataTab = tab === "expenses" ? "expenses" : "transactions";
   const data = useApiQuery(api.finance.transactions, {
@@ -272,7 +276,12 @@ function Transactions() {
                             {formatDateTime(r.postedAt)}
                           </div>
                         </td>
-                        <td className="text-right">
+                        <td className="whitespace-nowrap text-right">
+                          {isOwner && (
+                            <Button size="sm" variant="ghost" onClick={() => setEditing(r._id)} title="Owner: edit or delete this event">
+                              <Pencil size={13} /> Edit
+                            </Button>
+                          )}
                           {data.canWrite && !reversal && !r.reversedByCode && (
                             <Button size="sm" variant="ghost" onClick={() => setReversing(r)} title="Post a reversing event">
                               <Undo2 size={13} /> Reverse
@@ -289,7 +298,9 @@ function Transactions() {
           <p className="border-t border-slate-100 px-4 py-2 text-[11px] text-slate-500">
             {tab === "expenses"
               ? "Upwork-related charges only. Bid Connects usage is an allocation of Connects already bought — never a second expense. Payroll and general tools are outside v1."
-              : "Append-only: events are never edited or deleted. A correction is a reversing event that keeps the original visible."}
+              : isOwner
+                ? "Corrections are normally a reversing event that keeps the original visible. As Owner you can also edit or delete an event directly; that is recorded in the activity log."
+                : "Append-only: events are never edited or deleted. A correction is a reversing event that keeps the original visible."}
           </p>
         </Card>
       )}
@@ -301,6 +312,7 @@ function Transactions() {
       {importing && <ImportModal onClose={() => setImporting(false)} onImported={(id) => setReviewBatch(id)} />}
       {reviewBatch && <BatchReviewModal batchId={reviewBatch} onClose={() => setReviewBatch(null)} />}
       {reversing && <ReverseModal event={reversing} onClose={() => setReversing(null)} />}
+      {editing && <EditEventModal eventId={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -424,12 +436,13 @@ function RefundCases({ canWrite }: { canWrite: boolean }) {
                   <Badge tone={REFUND_STATUS.tone(r.status)}>{REFUND_STATUS.label(r.status)}</Badge>
                   {r.resolution && <div className="text-[11px] text-slate-500">{r.resolution}</div>}
                 </td>
-                <td className="text-right">
+                <td className="whitespace-nowrap text-right">
                   {canWrite && r.status === "requested" && (
                     <Button size="sm" variant="ghost" onClick={() => setResolving(r)}>
                       Resolve
                     </Button>
                   )}
+                  <RefundCaseOwnerActions refundCase={r} />
                 </td>
               </tr>
             ))}

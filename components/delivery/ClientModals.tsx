@@ -6,7 +6,8 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { centsToInput, dayToMs, money, msToDay, parseMoney, todayIso } from "@/lib/format";
 import { CLIENT_STATUS, ENGAGEMENT, READINESS, RELATIONSHIP } from "@/lib/labels";
-import { errorMessage, useApiMutation } from "@/lib/session";
+import { errorMessage, useApiMutation, useIsOwner } from "@/lib/session";
+import { OwnerOverrideNote } from "../OwnerActions";
 import { FormSection, Segmented, Select, useTeam, useTiming } from "../sales/shared";
 import { Button, ErrorText, Field, Modal } from "../ui";
 
@@ -70,8 +71,12 @@ export function ClientProfileModal({ detail, onClose }: { detail: ClientDetail; 
   const [pmId, setPmId] = useState<string>(c.pmId ?? "");
   const [contact, setContact] = useState<Record<string, string>>({ ...(c.contact ?? {}) });
   const [notes, setNotes] = useState(c.notes ?? "");
+  const isOwner = useIsOwner();
+  const [sellerId, setSellerId] = useState<string>(c.sellerId);
+  const [firstAt, setFirstAt] = useState(msToDay(c.firstEngagementAt));
   const s = useSubmit();
-  const pms = team.filter((u) => u.status === "active" && u.roles.includes("pm"));
+  const pms = team.filter((u) => (u.status === "active" && u.roles.includes("pm")) || u._id === c.pmId);
+  const sellers = team.filter((u) => u.roles.includes("bidder") || u.roles.includes("owner") || u.roles.includes("buh") || u._id === c.sellerId);
 
   return (
     <Modal
@@ -94,6 +99,7 @@ export function ClientProfileModal({ detail, onClose }: { detail: ClientDetail; 
                   pmId: (pmId || undefined) as Id<"users"> | undefined,
                   contact,
                   notes,
+                  ...(isOwner ? { sellerId: sellerId as Id<"users">, firstEngagementAt: dayToMs(firstAt) } : {}),
                 }),
               onClose,
             )
@@ -115,6 +121,16 @@ export function ClientProfileModal({ detail, onClose }: { detail: ClientDetail; 
           <Field label="Account PM">
             <Select value={pmId} onChange={setPmId} placeholder="Not assigned" options={pms.map((u) => ({ value: u._id as string, label: u.name }))} />
           </Field>
+          {isOwner && (
+            <>
+              <Field label="Seller credit" hint="Owner only. Reports and targets follow it.">
+                <Select value={sellerId} onChange={setSellerId} options={sellers.map((u) => ({ value: u._id as string, label: u.name }))} />
+              </Field>
+              <Field label="First engagement" hint="Owner only.">
+                <input type="date" className="input" value={firstAt} onChange={(e) => setFirstAt(e.target.value)} />
+              </Field>
+            </>
+          )}
         </div>
       </FormSection>
       <FormSection title="Contact & channels">
@@ -193,7 +209,9 @@ export function ContractModal({
   const [reason, setReason] = useState("");
   const s = useSubmit();
   const free = engagement === "free_trial";
-  const rateLocked = Boolean(contract && contract.billing === "hourly" && hasBillingItems);
+  const isOwner = useIsOwner();
+  // The Owner edits the base rate directly; unbilled weeks are re-priced.
+  const rateLocked = Boolean(contract && contract.billing === "hourly" && hasBillingItems) && !isOwner;
 
   const save = () => {
     const agreedValueCents = parseMoney(agreed);
@@ -233,7 +251,7 @@ export function ContractModal({
       footer={<Footer onClose={onClose} onSave={save} busy={s.busy} label={contract ? "Save changes" : "Add contract"} />}
     >
       <FormSection title="Contract">
-        <Field label="Upwork contract type" required hint={contract ? "Locked once milestones or hours exist." : "Upwork has exactly two: fixed price or hourly."}>
+        <Field label="Upwork contract type" required hint={contract ? (isOwner ? "Owner: can change even with milestones or hours." : "Locked once milestones or hours exist.") : "Upwork has exactly two: fixed price or hourly."}>
           <Segmented
             value={billing}
             onChange={setBilling}
@@ -292,10 +310,11 @@ export function ContractModal({
         </Field>
       </FormSection>
       {contract && (
-        <Field label="Reason for change" hint="Required when the value, rate, type or dates change.">
+        <Field label="Reason for change" hint={isOwner ? "Optional for the Owner; recorded in the activity log." : "Required when the value, rate, type or dates change."}>
           <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
       )}
+      {contract && isOwner && <OwnerOverrideNote>Owner: closed contracts, billing type and rates with logged hours can all be edited here. Edits past a lock are logged as an override.</OwnerOverrideNote>}
       <ErrorText>{s.error}</ErrorText>
     </Modal>
   );

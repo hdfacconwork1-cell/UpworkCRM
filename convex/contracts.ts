@@ -219,7 +219,8 @@ export const changeRate = authedMutation({
     ctx.viewer.require("clients.write");
     const { contract, client } = await loadContract(ctx, ctx.viewer, args.contractId);
     if (contract.billing !== "hourly") fail("Only hourly contracts have an hourly rate.");
-    if (contract.status === "ended") fail("This contract has ended.");
+    const endedOverride = contract.status === "ended";
+    if (endedOverride && !ctx.viewer.isOwner) fail("This contract has ended.");
     if (!Number.isInteger(args.rateCents) || args.rateCents <= 0) fail("Enter the new hourly rate.");
     if (args.weeklyLimitMinutes !== undefined && (!Number.isInteger(args.weeklyLimitMinutes) || args.weeklyLimitMinutes <= 0 || args.weeklyLimitMinutes > 168 * 60)) {
       fail("The weekly limit must be between 1 and 168 hours.");
@@ -266,6 +267,7 @@ export const changeRate = authedMutation({
       before,
       after: { rateCents: args.rateCents, limitMinutes: args.weeklyLimitMinutes, effectiveFrom },
       reason: args.reason.trim(),
+      override: endedOverride,
     });
     return { repriced, frozen };
   },
@@ -273,14 +275,20 @@ export const changeRate = authedMutation({
 
 // ── Weekly timesheet (hourly) ───────────────────────────────────────────────
 
-async function checkWorkDate(contract: Doc<"contracts">, workDate: number) {
+/** Returns true when the Owner logged past a lock (closed or paused contract). */
+function checkWorkDate(contract: Doc<"contracts">, workDate: number, isOwner: boolean) {
   if (contract.billing !== "hourly") fail("Fixed-price contracts use milestones, not timesheets.");
   if (workDate > utcDay(Date.now())) fail("You can't log hours for a future date.");
   if (workDate < utcDay(contract.startAt)) fail("That date is before the contract started.");
-  if (contract.status === "ended" && contract.endedAt !== undefined && workDate > contract.endedAt) fail("That date is after the contract was closed.");
-  if (contract.status === "paused" && contract.pausedAt !== undefined && workDate >= utcDay(contract.pausedAt)) {
-    fail("The contract is paused from that date. Resume it to log new hours.");
-  }
+  let override = false;
+  const lock = (locked: boolean, message: string) => {
+    if (!locked) return;
+    if (!isOwner) fail(message);
+    override = true;
+  };
+  lock(contract.status === "ended" && contract.endedAt !== undefined && workDate > contract.endedAt, "That date is after the contract was closed.");
+  lock(contract.status === "paused" && contract.pausedAt !== undefined && workDate >= utcDay(contract.pausedAt), "The contract is paused from that date. Resume it to log new hours.");
+  return override;
 }
 
 export const saveEntry = authedMutation({
@@ -295,16 +303,17 @@ export const saveEntry = authedMutation({
     requirePlanner(ctx.viewer);
     const { contract, client } = await loadContract(ctx, ctx.viewer, args.contractId);
     const workDate = utcDay(args.workDate);
-    await checkWorkDate(contract, workDate);
+    const owner = ctx.viewer.isOwner;
+    let override = checkWorkDate(contract, workDate, owner);
     if (!Number.isInteger(args.minutes) || args.minutes <= 0 || args.minutes > 24 * 60) fail("Enter between 0.01 and 24 hours.");
     const description = args.description?.trim() || undefined;
     if (description && description.length > 300) fail("Keep the work description under 300 characters.");
     const weekStart = mondayOf(workDate);
-    await assertWeekEditable(ctx, contract._id, weekStart);
+    if (await assertWeekEditable(ctx, contract._id, weekStart, owner)) override = true;
 
     const existing = args.entryId ? await ctx.db.get(args.entryId) : null;
     if (args.entryId && (!existing || existing.contractId !== contract._id)) fail("Timesheet entry not found.");
-    if (existing && existing.weekStart !== weekStart) await assertWeekEditable(ctx, contract._id, existing.weekStart);
+    if (existing && existing.weekStart !== weekStart && (await assertWeekEditable(ctx, contract._id, existing.weekStart, owner))) override = true;
 
     const sameDay = (await ctx.db.query("timeEntries").withIndex("by_contract_week", (q) => q.eq("contractId", contract._id).eq("weekStart", weekStart).eq("workDate", workDate)).collect()).filter(
       (e) => e._id !== existing?._id,
@@ -333,6 +342,7 @@ export const saveEntry = authedMutation({
       summary: `${contract.code}: ${iso(workDate)} — ${hours(args.minutes)}${description ? ` · ${description}` : ""}`,
       before: existing ? { workDate: iso(existing.workDate), minutes: existing.minutes, description: existing.description } : undefined,
       after: { workDate: iso(workDate), minutes: args.minutes, description },
+      override,
     });
     return null;
   },
@@ -345,7 +355,7 @@ export const removeEntry = authedMutation({
     const entry = await ctx.db.get(entryId);
     if (!entry) fail("Timesheet entry not found.");
     const { contract, client } = await loadContract(ctx, ctx.viewer, entry.contractId);
-    await assertWeekEditable(ctx, contract._id, entry.weekStart);
+    const override = await assertWeekEditable(ctx, contract._id, entry.weekStart, ctx.viewer.isOwner);
     // Unbilled draft hours only; the audit trail keeps what was removed.
     await ctx.db.delete(entryId);
     await rollupWeek(ctx, contract, entry.weekStart, ctx.viewer.user._id);
@@ -358,6 +368,7 @@ export const removeEntry = authedMutation({
       summary: `${contract.code}: removed ${hours(entry.minutes)} on ${iso(entry.workDate)}`,
       before: { workDate: iso(entry.workDate), minutes: entry.minutes, description: entry.description },
       reason: reason?.trim() || undefined,
+      override,
     });
     return null;
   },
@@ -380,7 +391,14 @@ export const logMilestone = authedMutation({
     const m = await ctx.db.get(args.milestoneId);
     if (!m) fail("Milestone not found.");
     const { contract, client } = await loadContract(ctx, ctx.viewer, m.contractId);
-    if (m.cancelledAt) fail("This milestone was cancelled.");
+    // Sequence locks below hold for everyone but the Owner (logged as an override).
+    let override = false;
+    const lock = (locked: boolean, message: string) => {
+      if (!locked) return;
+      if (!ctx.viewer.isOwner) fail(message);
+      override = true;
+    };
+    lock(Boolean(m.cancelledAt), "This milestone was cancelled.");
     const at = utcDay(args.at);
     if (at > utcDay(Date.now())) fail("The date can't be in the future.");
     if (at < utcDay(contract.startAt)) fail("The date is before the contract started.");
@@ -390,23 +408,23 @@ export const logMilestone = authedMutation({
     let patch: Partial<Doc<"milestones">> = {};
     switch (args.kind) {
       case "submitted":
-        if (m.submittedAt && !m.approvedAt) fail("This milestone is already submitted and waiting for the client.");
-        if (m.approvedAt) fail("The client already approved this milestone.");
+        lock(Boolean(m.submittedAt && !m.approvedAt), "This milestone is already submitted and waiting for the client.");
+        lock(Boolean(m.approvedAt), "The client already approved this milestone.");
         if (history.some((h) => h.kind === "revision_requested")) kind = "resubmitted";
         patch = { submittedAt: at, readiness: "delivered" };
         break;
       case "revision_requested":
-        if (!m.submittedAt) fail("Log a revision after the work was submitted.");
-        if (m.approvedAt) fail("The client already approved this milestone.");
-        patch = { submittedAt: undefined, readiness: "in_production", pmTargetSubmitAt: args.newTargetAt ?? m.pmTargetSubmitAt };
+        lock(!m.submittedAt, "Log a revision after the work was submitted.");
+        lock(Boolean(m.approvedAt), "The client already approved this milestone.");
+        patch = { approvedAt: undefined, submittedAt: undefined, readiness: "in_production", pmTargetSubmitAt: args.newTargetAt ?? m.pmTargetSubmitAt };
         break;
       case "approved":
-        if (!m.submittedAt) fail("Record the submission before the approval.");
-        if (m.approvedAt) fail("The approval is already recorded.");
+        lock(!m.submittedAt, "Record the submission before the approval.");
+        lock(Boolean(m.approvedAt), "The approval is already recorded.");
         patch = { approvedAt: at };
         break;
       case "work_completed":
-        if (m.workCompletedAt) fail("Work is already marked completed.");
+        lock(Boolean(m.workCompletedAt), "Work is already marked completed.");
         patch = { workCompletedAt: at, readiness: m.readiness === "delivered" ? "delivered" : "ready_to_submit" };
         break;
     }
@@ -424,6 +442,7 @@ export const logMilestone = authedMutation({
       before: Object.fromEntries(Object.keys(patch).map((k) => [k, m[k as keyof typeof m]])),
       after: patch,
       reason: note,
+      override,
     });
     return { kind };
   },

@@ -14,7 +14,8 @@ import {
   LEAD_SOURCE,
   LEAD_STAGE,
 } from "@/lib/labels";
-import { errorMessage, useApiMutation, useApiQuery, useMe } from "@/lib/session";
+import { errorMessage, useApiMutation, useApiQuery, useApiQueryOrGone, useIsOwner, useMe } from "@/lib/session";
+import { OwnerDelete } from "../OwnerActions";
 import { Button, ErrorText, Field, Loading, Modal } from "../ui";
 import { FormSection, Segmented, Select, useCanActForOthers, useProfiles, useTeam } from "./shared";
 
@@ -62,22 +63,30 @@ export function LeadFormModal({
   onConvert?: () => void;
 }) {
   const editing = Boolean(leadId);
-  const lead = useApiQuery(api.leads.get, leadId ? { leadId } : "skip");
+  const lead = useApiQueryOrGone(api.leads.get, leadId ? { leadId } : "skip");
   const me = useMe();
   const profiles = useProfiles();
   const team = useTeam();
   const actForOthers = useCanActForOthers();
+  const isOwner = useIsOwner();
+  // The Owner edits fields fixed at creation (date, profile, seller) too.
+  const originLocked = editing && !isOwner;
   const router = useRouter();
   const bidList = useApiQuery(api.bids.list, editing ? "skip" : {});
 
   const create = useApiMutation(api.leads.create);
   const update = useApiMutation(api.leads.update);
+  const remove = useApiMutation(api.admin.deleteLead);
 
   const [f, setF] = useState(EMPTY);
   const set = <K extends keyof typeof EMPTY>(k: K, v: (typeof EMPTY)[K]) => setF((p) => ({ ...p, [k]: v }));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(!editing);
+
+  useEffect(() => {
+    if (lead === null) onClose();
+  }, [lead, onClose]);
 
   useEffect(() => {
     if (!lead || loaded) return;
@@ -161,7 +170,13 @@ export function LeadFormModal({
     setBusy(true);
     try {
       if (leadId) {
-        await update({ leadId, ...fields });
+        await update({
+          leadId,
+          ...fields,
+          ...(isOwner
+            ? { leadDate, profileId: f.profileId as Id<"upworkProfiles">, ownerId: (f.ownerId || undefined) as Id<"users"> | undefined }
+            : {}),
+        });
         onClose();
       } else {
         if (f.source === "bid" && !f.bidId) throw new Error("bid");
@@ -183,7 +198,7 @@ export function LeadFormModal({
     }
   };
 
-  const sellers = team.filter((u) => u.status === "active" && u.roles.includes("bidder"));
+  const sellers = team.filter((u) => (u.status === "active" && u.roles.includes("bidder")) || u._id === f.ownerId);
   const outcomeOptions = LEAD_OUTCOME.list.filter((o) => o.value !== "converted" || f.outcome === "converted");
   const converted = lead?.outcome === "converted";
 
@@ -195,6 +210,19 @@ export function LeadFormModal({
       onClose={onClose}
       footer={
         <>
+          {editing && lead && (
+            <OwnerDelete
+              what={`lead ${lead.code}`}
+              impact={{ kind: "lead", id: lead._id }}
+              onDelete={(why) => remove({ leadId: lead._id, reason: why })}
+              onDone={() => {
+                onClose();
+                router.push("/leads");
+              }}
+              variant="secondary"
+              size="md"
+            />
+          )}
           {editing && (
             <Button
               variant="ghost"
@@ -210,8 +238,8 @@ export function LeadFormModal({
           <Button onClick={onClose}>Cancel</Button>
           {editing && onConvert && !converted && (
             <Button
-              disabled={lead?.outcome !== "won"}
-              title={lead?.outcome !== "won" ? "Save the outcome as Won first" : undefined}
+              disabled={lead?.outcome !== "won" && !isOwner}
+              title={lead?.outcome !== "won" ? (isOwner ? "Owner: converting before the outcome is Won is logged as an override" : "Save the outcome as Won first") : undefined}
               onClick={onConvert}
             >
               Convert to client
@@ -233,7 +261,7 @@ export function LeadFormModal({
           >
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="Lead date" required>
-                <input type="date" className="input" disabled={editing} value={f.leadDate} onChange={(e) => set("leadDate", e.target.value)} />
+                <input type="date" className="input" disabled={originLocked} value={f.leadDate} onChange={(e) => set("leadDate", e.target.value)} />
               </Field>
               <div className="md:col-span-2">
                 <Field label="Lead source" required>
@@ -273,7 +301,7 @@ export function LeadFormModal({
               <Field label="Upwork profile" required>
                 <Select
                   value={chosenBid?.profileId ?? f.profileId}
-                  disabled={editing || Boolean(chosenBid)}
+                  disabled={originLocked || Boolean(chosenBid)}
                   onChange={(v) => set("profileId", v)}
                   options={profiles.map((p) => ({ value: p._id as string, label: p.reportingLabel }))}
                 />
@@ -298,8 +326,8 @@ export function LeadFormModal({
               <Field label="Estimated budget (USD)">
                 <input className="input" value={f.budget} onChange={(e) => set("budget", e.target.value)} placeholder="Optional" />
               </Field>
-              {actForOthers && !editing && f.source !== "bid" ? (
-                <Field label="Seller" hint="Who gets credit for this lead">
+              {(actForOthers && !editing && f.source !== "bid") || (editing && isOwner) ? (
+                <Field label="Seller" hint={editing ? "Owner: who gets credit for this lead" : "Who gets credit for this lead"}>
                   <Select
                     value={f.ownerId}
                     onChange={(v) => set("ownerId", v)}
@@ -348,7 +376,7 @@ export function LeadFormModal({
                 <Select value={f.stage} onChange={(v) => set("stage", v)} options={LEAD_STAGE.list} />
               </Field>
               <Field label="Lead outcome" required>
-                <Select value={f.outcome} disabled={converted} onChange={(v) => set("outcome", v)} options={outcomeOptions} />
+                <Select value={f.outcome} disabled={converted && !isOwner} onChange={(v) => set("outcome", v)} options={outcomeOptions} />
               </Field>
               <Field label="Call">
                 <Select value={f.callStatus} onChange={(v) => set("callStatus", v)} options={CALL_STATUS.list} />
