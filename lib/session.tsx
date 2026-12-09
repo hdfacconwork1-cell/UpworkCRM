@@ -8,6 +8,7 @@ import {
 } from "convex/react";
 import {
   getFunctionName,
+  makeFunctionReference,
   type FunctionArgs,
   type FunctionReference,
   type FunctionReturnType,
@@ -120,9 +121,14 @@ export function useApiQueryOrGone<F extends FunctionReference<"query">>(
 ): FunctionReturnType<F> | undefined | null {
   const { token } = useSession();
   const key = args === "skip" || !token ? null : JSON.stringify(args);
+  // `api.x.y` is a fresh proxy on every render, so memoise on the function's
+  // name (as Convex's own useQuery does); otherwise the subscription is rebuilt
+  // each render and React loops ("Too many re-renders").
+  const name = getFunctionName(fn);
   const queries = useMemo(
-    (): Parameters<typeof useQueries>[0] => (key === null ? {} : { q: { query: fn, args: { ...JSON.parse(key), sessionToken: token } } }),
-    [fn, key, token],
+    (): Parameters<typeof useQueries>[0] =>
+      key === null ? {} : { q: { query: makeFunctionReference<"query">(name), args: { ...JSON.parse(key), sessionToken: token } } },
+    [name, key, token],
   );
   const result = (useQueries(queries) as Record<string, unknown>).q;
   if (result instanceof Error) {
