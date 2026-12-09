@@ -8,11 +8,17 @@ describe("Setup and PIN sign-in", () => {
   test("first run creates the Owner once; invalid PINs are rejected clearly", async () => {
     const t = newBackend();
     expect((await t.query(api.auth.setupState, {})).needsSetup).toBe(true);
+    expect(await t.query(api.auth.signInScreen, {})).toEqual({ needsSetup: true, roster: [] });
     expect(await err(t.mutation(api.auth.setupOwner, { name: "X", pin: "12ab" }))).toMatch(/6 digits/);
     const { token } = await t.mutation(api.auth.setupOwner, { name: "Owner", pin: "111111" });
     expect(await err(t.mutation(api.auth.setupOwner, { name: "Y", pin: "222222" }))).toMatch(/already/);
     const me = await t.query(api.auth.me, { sessionToken: token });
     expect(me?.roles).toEqual(["owner"]);
+    // The sign-in screen gets setup state and the roster in one query, with no secrets.
+    const screen = await t.query(api.auth.signInScreen, {});
+    expect(screen.needsSetup).toBe(false);
+    expect(screen.roster.map((u) => u.name)).toEqual(["Owner"]);
+    expect(Object.keys(screen.roster[0]!).sort()).toEqual(["_id", "name", "roles", "title"]);
     expect(me && "pinHash" in me).toBe(false);
   });
 

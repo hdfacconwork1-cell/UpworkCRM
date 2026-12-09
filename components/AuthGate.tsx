@@ -2,7 +2,8 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { ArrowLeft, Delete, Lock } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { FunctionReturnType } from "convex/server";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { ROLE_LABELS, type Role } from "@/convex/lib/permissions";
@@ -11,20 +12,49 @@ import { Avatar, Button, ErrorText, Field, Loading } from "./ui";
 
 const PIN_LENGTH = 6;
 
+type Roster = FunctionReturnType<typeof api.auth.loginRoster>;
+
+// The sign-in list is public (names and roles only), so the last one seen is
+// kept on the device and shown at once; the live list replaces it on arrival.
+const ROSTER_KEY = `upworkcrm.roster:${process.env.NEXT_PUBLIC_CONVEX_URL ?? ""}`;
+
+function readCachedRoster(): Roster | null {
+  try {
+    const raw = window.localStorage.getItem(ROSTER_KEY);
+    return raw ? (JSON.parse(raw) as Roster) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthGate({ children }: { children: ReactNode }) {
   const { token, me } = useSession();
-  const setup = useQuery(api.auth.setupState);
+  // A saved session needs only the session lookup; the sign-in data (one
+  // round trip: setup state + roster) is fetched only when signed out.
+  const signedOut = token === null || (Boolean(token) && me === null);
+  const screen = useQuery(api.auth.signInScreen, signedOut ? {} : "skip");
+  const [cached, setCached] = useState<Roster | null>(null);
 
-  if (setup === undefined || token === undefined || (token && me === undefined)) {
+  useEffect(() => setCached(readCachedRoster()), []);
+  useEffect(() => {
+    if (!screen) return;
+    try {
+      window.localStorage.setItem(ROSTER_KEY, JSON.stringify(screen.roster));
+    } catch {
+      // Storage full or blocked: the live list still works.
+    }
+  }, [screen]);
+
+  if (token === undefined || (token && me === undefined)) {
     return (
       <Frame>
         <Loading />
       </Frame>
     );
   }
-  if (setup.needsSetup) return <SetupOwner />;
-  if (!me) return <SignIn />;
-  return <>{children}</>;
+  if (me) return <>{children}</>;
+  if (screen?.needsSetup) return <SetupOwner />;
+  return <SignIn roster={screen?.roster ?? cached ?? undefined} />;
 }
 
 function Frame({ children }: { children: ReactNode }) {
@@ -132,8 +162,7 @@ function PadKey({
   );
 }
 
-function SignIn() {
-  const roster = useQuery(api.auth.loginRoster);
+function SignIn({ roster }: { roster: Roster | undefined }) {
   const signIn = useMutation(api.auth.signIn);
   const { setToken } = useSession();
   const [userId, setUserId] = useState<Id<"users"> | null>(null);

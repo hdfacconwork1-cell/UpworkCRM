@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import {
   assertValidPin,
   hashPin,
@@ -42,17 +42,28 @@ export const setupState = query({
 });
 
 // The sign-in picker: active users who have a PIN. No secrets returned.
+async function roster(ctx: QueryCtx) {
+  const users = await ctx.db
+    .query("users")
+    .withIndex("by_status", (q) => q.eq("status", "active"))
+    .collect();
+  return users
+    .filter((u) => u.pinHash)
+    .map((u) => ({ _id: u._id, name: u.name, title: u.title, roles: u.roles }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export const loginRoster = query({
   args: {},
+  handler: async (ctx) => roster(ctx),
+});
+
+// Everything the signed-out screen needs, in one round trip.
+export const signInScreen = query({
+  args: {},
   handler: async (ctx) => {
-    const users = await ctx.db
-      .query("users")
-      .withIndex("by_status", (q) => q.eq("status", "active"))
-      .collect();
-    return users
-      .filter((u) => u.pinHash)
-      .map((u) => ({ _id: u._id, name: u.name, title: u.title, roles: u.roles }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const anyUser = await ctx.db.query("users").first();
+    return { needsSetup: anyUser === null, roster: anyUser === null ? [] : await roster(ctx) };
   },
 });
 
