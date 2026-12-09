@@ -71,9 +71,6 @@ function Frame({ children }: { children: ReactNode }) {
           </div>
         </div>
         <div className="overflow-hidden rounded-2xl bg-white shadow-2xl">{children}</div>
-        <p className="mt-4 text-center text-xs text-brand-200/70">
-          Demo environment — use fictional data only.
-        </p>
       </div>
     </div>
   );

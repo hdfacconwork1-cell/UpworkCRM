@@ -72,9 +72,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         ))}
       </div>
-      <div className="border-t border-white/10 px-5 py-3 text-[10px] text-brand-200/50">
-        Demo environment · fictional data
-      </div>
     </nav>
   );
 
